@@ -38,11 +38,10 @@ from wlct_trading.retention import RetentionPolicy
 from app.retention import inspect_event_store, run_event_retention
 from app.store_sql import PgPool
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("EXECUTION_TEST_POSTGRES_DSN") is None,
-    reason="EXECUTION_TEST_POSTGRES_DSN not set; real-Postgres retention suite "
-    "skipped (the scripted suite pins statements and conversations instead)",
-)
+# Same discipline as the store's live suite: deselected by default
+# (`requires_postgres`), and no skipif - opting in without a DSN is a failure that names
+# the variable, not a skip the gate has to tolerate.
+pytestmark = [pytest.mark.requires_postgres]
 
 ROOT = Path(__file__).resolve().parents[3]
 MIGRATIONS = (

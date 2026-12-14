@@ -100,7 +100,11 @@ enum AuditOutcome {
   DENIED
 }
 
+/// Every name `security-event.service.ts` records; the ten threat types came first, the rest are the
+/// ordinary lifecycle events. Kept in step with the migration
+/// `20270111000000_security_event_type_application_vocabulary`, which is what makes them storable.
 enum SecurityEventType {
+  // Threat feed
   SUSPICIOUS_LOGIN
   NEW_DEVICE_LOGIN
   IMPOSSIBLE_TRAVEL
@@ -111,6 +115,29 @@ enum SecurityEventType {
   PERMISSION_ESCALATION_ATTEMPT
   TENANT_ISOLATION_VIOLATION
   ENCRYPTION_FAILURE
+  // Sign-in and MFA
+  LOGIN_SUCCESS
+  LOGIN_FAILURE
+  LOGOUT
+  MFA_REQUIRED
+  MFA_SUCCESS
+  MFA_FAILURE
+  SSO_LOGIN_STARTED
+  SSO_LOGIN_SUCCESS
+  SSO_LOGIN_FAILURE
+  // API keys, sessions, devices, policy
+  API_KEY_CREATED
+  API_KEY_ROTATED
+  API_KEY_REVOKED
+  SESSION_CREATED
+  SESSION_REVOKED
+  SESSION_SUSPICIOUS
+  DEVICE_REGISTERED
+  DEVICE_TRUSTED
+  DEVICE_REVOKED
+  SECURITY_POLICY_CHANGED
+  PRIVILEGED_ACTION
+  SECURITY_ALERT
 }
 
 enum SecuritySeverity {
@@ -369,6 +396,27 @@ custodyWallets CustodyWallet[]
   leadTraderApplications LeadTraderApplication[]
   leaderFeePolicies      LeaderFeePolicy[]
   userPositionLimits     UserPositionLimit[]
+
+  copyBudgets                          CopyBudget[]
+  copyBudgetReductionIntents           CopyBudgetReductionIntent[]
+  withdrawalDestinations               WithdrawalDestination[]
+  mobilePushDevices                    MobilePushDevice[]
+  mobilePushAttempts                   MobilePushAttempt[]
+  governanceAuditExportIntents         GovernanceAuditExportIntent[]
+  accountRecoveryTokens                AccountRecoveryToken[]
+  loginDevices                         LoginDevice[]
+  policyAcceptances                    PolicyAcceptance[]
+  feeScheduleVersions                  FeeScheduleVersion[]
+  publicShareLinks                     PublicShareLink[]
+  profitShareStatements                ProfitShareStatement[]
+
+  accountOrderSizeLimits               AccountOrderSizeLimit[]
+  accountOrderSizeLimitUpdateIntents   AccountOrderSizeLimitUpdateIntent[]
+  customerDepositAddressIssuances      CustomerDepositAddressIssuance[]
+  customerDepositAddressRequestKeys    CustomerDepositAddressRequestKey[]
+  institutionalRiskPolicyUpdateIntents InstitutionalRiskPolicyUpdateIntent[]
+  userPositionLimitUpdateIntents       UserPositionLimitUpdateIntent[]
+
   @@index([status])
   @@index([deletedAt])
   @@index([createdAt])
@@ -549,12 +597,31 @@ model User {
   /// Verified IdP subjects linked to this account (SSO login key).
   ssoIdentities SsoIdentity[]
 
+  copyBudgets                          CopyBudget[]
+  copyBudgetReductionIntents           CopyBudgetReductionIntent[]
+  withdrawalDestinations               WithdrawalDestination[]
+  mobilePushDevices                    MobilePushDevice[]
+  accountRecoveryTokens                AccountRecoveryToken[]
+  loginDevices                         LoginDevice[]
+  policyAcceptances                    PolicyAcceptance[]
+  publicShareLinks                     PublicShareLink[]
+  publishedFeeScheduleVersions         FeeScheduleVersion[]
+  profitShareStatementsAsFollower      ProfitShareStatement[]                @relation("ProfitShareStatementFollower")
+  profitShareStatementsAsTrader        ProfitShareStatement[]                @relation("ProfitShareStatementTrader")
+  profitShareStatementLines            ProfitShareStatementLine[]
+
+  customerDepositAddressRequestKeys    CustomerDepositAddressRequestKey[]
+  accountOrderSizeLimitUpdateIntents   AccountOrderSizeLimitUpdateIntent[]
+  institutionalRiskPolicyUpdateIntents InstitutionalRiskPolicyUpdateIntent[]
+  userPositionLimitUpdateIntents       UserPositionLimitUpdateIntent[]
+
   @@unique([tenantId, email])
   @@unique([tenantId, emailIndex])
   @@index([tenantId, status])
   @@index([tenantId, createdAt])
   @@index([tenantId, deletedAt])
   @@index([emailIndex])
+  @@unique([tenantId, id], map: "users_tenant_id_id_batch02_key")
   @@map("users")
 }
 
@@ -591,6 +658,9 @@ model CopyBudget {
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@unique([tenantId, userId], map: "copy_budgets_tenant_id_user_id_key")
   @@index([tenantId, userId, updatedAt], map: "copy_budgets_tenant_id_user_id_updated_at_idx")
   @@map("copy_budgets")
@@ -606,6 +676,9 @@ model CopyBudgetReductionIntent {
   previousExposure  Decimal? @map("previous_exposure") @db.Decimal(28, 12)
   currency          String   @db.VarChar(12)
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "copy_budget_reduction_intents_tenant_fk")
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "copy_budget_reduction_intents_user_fk")
 
   @@unique([tenantId, userId, keyHash], map: "copy_budget_reduction_intents_unique_key")
   @@index([tenantId, userId, createdAt], map: "copy_budget_reduction_intents_history_idx")
@@ -766,6 +839,8 @@ model UserSession {
 
   user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   refreshTokens RefreshToken[]
+
+  mobilePushDevices   MobilePushDevice[]
 
   @@index([userId, revokedAt])
   @@index([tenantId, userId])
@@ -1618,6 +1693,8 @@ model TradingAccount {
   copySubscriptions  CopySubscription[]
   copyExecutions     CopyExecution[]
   credentialRotations ExchangeCredentialRotation[]
+
+  accountOrderSizeLimits    AccountOrderSizeLimit[]
 
   @@unique([tenantId, apiKeyBlindIndex])
   @@index([tenantId, status])
@@ -6913,6 +6990,8 @@ model InstitutionalRiskPolicy {
 
   tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
+  updateIntents   InstitutionalRiskPolicyUpdateIntent[]
+
   @@unique([tenantId, scope, scopeId, version])
   @@index([tenantId, scope, isActive])
   @@index([scope, isActive])
@@ -7075,8 +7154,6 @@ model RiskReconciliationRecord {
   @@index([tenantId, resolved, createdAt])
   @@map("risk_reconciliation_records")
 }
-
-
 
 // =============================================================================
 // PART 17 - INSTITUTIONAL OMS, ORDER LIFECYCLE, FILL, TRADE, RECONCILIATION
@@ -7756,7 +7833,6 @@ model OmsAudit {
   @@map("oms_audits")
 }
 
-
 // =============================================================================
 // PART 18 - INSTITUTIONAL OPERATIONS, RELIABILITY & INCIDENT CONTROL PLANE
 // =============================================================================
@@ -8337,7 +8413,6 @@ model OperationalServiceDegradation {
   @@index([serviceName, level, createdAt])
   @@map("operational_service_degradations")
 }
-
 
 // =============================================================================
 // PART 19 - INSTITUTIONAL PORTFOLIO ACCOUNTING, PERFORMANCE & INVESTOR REPORTING
@@ -9101,7 +9176,6 @@ model PortfolioAccountingAdjustment {
   @@unique([tenantId, idempotencyKey])
 }
 
-
 // ==================== Part 20 — Client Lifecycle Enums ====================
 
 enum ClientProfileStatus {
@@ -9311,6 +9385,8 @@ model ClientProfile {
   withdrawalRequests WithdrawalRequest[]
   lifecycleAudits ClientLifecycleAudit[]
 
+  customerDepositAddressIssuances CustomerDepositAddressIssuance[]
+
   @@index([tenantId, status])
   @@index([tenantId, email])
   @@index([tenantId, externalIdentityRef])
@@ -9451,6 +9527,8 @@ model InstitutionalAccount {
   withdrawalRequests WithdrawalRequest[]
   reviews ClientReview[]
   lifecycleAudits ClientLifecycleAudit[]
+
+  customerDepositAddressIssuances CustomerDepositAddressIssuance[]
 
   @@index([tenantId, clientProfileId, state])
   @@index([tenantId, state])
@@ -9670,6 +9748,8 @@ model FundingRequest {
   approvals FundingApproval[]
   reconciliations FundingReconciliation[]
 
+  customerDepositAddressIssuances CustomerDepositAddressIssuance[]
+
   @@index([tenantId, accountId, state])
   @@index([tenantId, clientProfileId, state])
   @@index([tenantId, externalReference])
@@ -9857,7 +9937,6 @@ model ClientLifecycleAudit {
   @@map("client_lifecycle_audits")
 }
 
-
 // ==================== Part 21 — Custody Enums ====================
 
 enum CustodyWalletState {
@@ -10041,6 +10120,8 @@ model CustodyAsset {
   transactions CustodyTransaction[]
   reserves CustodyReserve[]
 
+  customerDepositAddressIssuances CustomerDepositAddressIssuance[]
+
   @@index([symbol, isActive])
   @@index([networkId, isActive])
   @@map("custody_assets")
@@ -10077,6 +10158,8 @@ model CustodyNetwork {
   withdrawals CustodyWithdrawal[]
   transactions CustodyTransaction[]
   reserves CustodyReserve[]
+
+  customerDepositAddressIssuances CustomerDepositAddressIssuance[]
 
   @@index([chainId, status])
   @@index([status])
@@ -11505,6 +11588,8 @@ model BillingLedgerEntry {
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
+  profitShareStatementLines ProfitShareStatementLine[]
+
   @@index([tenantId, effectiveAt])
   @@index([tenantId, sourceType, sourceId])
   @@index([currency, effectiveAt])
@@ -12135,6 +12220,7 @@ model PartnerAttribution {
 
   @@index([tenantId, isPrimary, state])
   @@index([partnerId])
+  @@unique([tenantId, idempotencyKey])
   @@map("partner_attributions")
 }
 
@@ -12158,7 +12244,7 @@ model PartnerReferralAbuseReview {
   resolutionNote     String?   @map("resolution_note") @db.VarChar(1000)
   reviewedAt         DateTime? @map("reviewed_at") @db.Timestamptz(6)
   createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @updatedAt @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, state, riskScore, createdAt])
@@ -12385,7 +12471,7 @@ enum WithdrawalDestinationStatus {
 }
 
 model WithdrawalDestination {
-  id          String @id @default(uuid()) @db.Uuid
+  id          String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId    String @map("tenant_id") @db.Uuid
   userId      String @map("user_id") @db.Uuid
   network     String @db.VarChar(32)
@@ -12395,7 +12481,10 @@ model WithdrawalDestination {
   activatesAt DateTime @map("activates_at") @db.Timestamptz(6)
   revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(6)
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  tenant      Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user        User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([tenantId, userId, network, address])
   @@index([tenantId, userId, status])
@@ -12404,7 +12493,7 @@ model WithdrawalDestination {
 
 // Encrypted provider registration, bound to the authenticated session.
 model MobilePushDevice {
-  id          String   @id @default(uuid()) @db.Uuid
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId    String   @map("tenant_id") @db.Uuid
   userId      String   @map("user_id") @db.Uuid
   sessionId   String   @map("session_id") @db.Uuid
@@ -12413,6 +12502,12 @@ model MobilePushDevice {
   tokenSealed Json     @map("token_sealed")
   revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(6)
   updatedAt   DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  attempts    MobilePushAttempt[]
+  session     UserSession         @relation(fields: [sessionId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  tenant      Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
   @@unique([tenantId, userId, sessionId], map: "mobile_push_device_session_key")
   @@index([tenantId, userId, revokedAt], map: "mobile_push_device_recipient_idx")
   @@map("mobile_push_devices")
@@ -12425,6 +12520,10 @@ model MobilePushAttempt {
   state     String @db.VarChar(16)
   errorCode String? @map("error_code") @db.VarChar(64)
   updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  device    MobilePushDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  tenant    Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
   @@id([tenantId, jobId, deviceId])
   @@map("mobile_push_attempts")
 }
@@ -12439,6 +12538,9 @@ model GovernanceAuditExportIntent {
   queueCheckedAt DateTime? @map("queue_checked_at") @db.Timestamptz(6)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   expiresAt    DateTime @default(dbgenerated("(CURRENT_TIMESTAMP + '7 days'::interval)")) @map("expires_at") @db.Timestamptz(6)
+
+  tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
   @@id([tenantId, keyHash])
   @@index([expiresAt], map: "governance_audit_export_intent_expiry_idx")
   @@map("governance_audit_export_intents")
@@ -12476,6 +12578,9 @@ model AccountRecoveryToken {
   requestIpHash String?   @map("request_ip_hash") @db.VarChar(64)
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  tenant        Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user          User        @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade, onUpdate: Restrict, map: "account_recovery_tokens_tenant_user_batch02_fkey")
+
   @@unique([tenantId, tokenHash], map: "account_recovery_tokens_tenant_id_token_hash_key")
   @@index([tenantId, userId, expiresAt], map: "account_recovery_tokens_tenant_id_user_id_expires_at_idx")
   @@map("account_recovery_tokens")
@@ -12492,6 +12597,9 @@ model LoginDevice {
   lastSeenAt      DateTime @map("last_seen_at") @db.Timestamptz(6)
   firstSeenAt     DateTime @default(now()) @map("first_seen_at") @db.Timestamptz(6)
   trusted         Boolean  @default(false) @map("trusted")
+
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user            User     @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade, onUpdate: Restrict, map: "login_devices_tenant_user_batch02_fkey")
 
   @@unique([tenantId, userId, fingerprintHash], map: "login_devices_tenant_id_user_id_fingerprint_hash_key")
   @@index([tenantId, userId, lastSeenAt], map: "login_devices_tenant_id_user_id_last_seen_at_idx")
@@ -12515,7 +12623,11 @@ model PublicShareLink {
   fieldsJson  Json                   @map("fields_json")
   createdAt   DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  owner       User                   @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  tenant      Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([tenantId, ownerUserId], map: "public_share_links_tenant_owner_idx")
+  @@index([tenantId, ownerUserId, subjectType, subjectId], map: "public_share_links_tenant_id_owner_user_id_subject_type_subject")
   @@unique([tokenId], map: "public_share_links_token_id_key")
   @@map("public_share_links")
 }
@@ -12530,6 +12642,9 @@ model PolicyAcceptance {
   acceptedAt  DateTime  @default(now()) @map("accepted_at") @db.Timestamptz(6)
   withdrawnAt DateTime? @map("withdrawn_at") @db.Timestamptz(6)
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "policy_acceptances_tenant_fk")
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade, map: "policy_acceptances_user_fk")
 
   @@unique([tenantId, userId, document, version, contentHash], map: "policy_acceptances_version_hash_key")
   @@index([tenantId, userId, document, acceptedAt], map: "policy_acceptances_tenant_user_document_idx")
@@ -12550,6 +12665,9 @@ model FeeScheduleVersion {
   publishedBy       String    @map("published_by") @db.Uuid
   publishedAt       DateTime  @default(now()) @map("published_at") @db.Timestamptz(6)
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  publisher         User      @relation(fields: [publishedBy], references: [id], map: "fee_schedule_versions_publisher_fk")
+  tenant            Tenant?   @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "fee_schedule_versions_tenant_fk")
 
   @@unique([tenantId, version], map: "fee_schedule_versions_tenant_version_key")
   @@index([tenantId, effectiveFrom, effectiveUntil], map: "fee_schedule_versions_tenant_effective_idx")
@@ -12576,6 +12694,12 @@ model ProfitShareStatement {
 
   lines  ProfitShareStatementLine[]
 
+  follower          User                       @relation("ProfitShareStatementFollower", fields: [followerUserId], references: [id], map: "profit_share_statements_follower_fk")
+  trader            User                       @relation("ProfitShareStatementTrader", fields: [traderUserId], references: [id], map: "profit_share_statements_trader_fk")
+  supersedes        ProfitShareStatement?      @relation("ProfitShareStatementSupersedes", fields: [supersedesId], references: [id], onDelete: Restrict, map: "profit_share_statements_supersedes_fk")
+  supersededBy      ProfitShareStatement[]     @relation("ProfitShareStatementSupersedes")
+  tenant            Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "profit_share_statements_tenant_fk")
+
   @@unique([tenantId, followerUserId, traderUserId, periodStart, periodEnd, currency, version], map: "profit_share_statement_period_currency_version_key")
   @@index([tenantId, followerUserId, periodStart, periodEnd, status], map: "profit_share_statements_follower_period_idx")
   @@map("profit_share_statements")
@@ -12593,7 +12717,142 @@ model ProfitShareStatementLine {
 
   statement ProfitShareStatement @relation(fields: [statementId], references: [id], onDelete: Cascade, map: "profit_share_statement_lines_statement_fk")
 
+  billingLedgerEntry BillingLedgerEntry   @relation(fields: [sourceLedgerId], references: [id], map: "profit_share_statement_lines_ledger_fk")
+  sourceUser         User                 @relation(fields: [sourceUserId], references: [id], map: "profit_share_statement_lines_user_fk")
+
   @@unique([statementId, sourceLedgerId], map: "profit_share_statement_lines_statement_ledger_key")
   @@index([sourceUserId, postedAt], map: "profit_share_statement_lines_source_posted_idx")
   @@map("profit_share_statement_lines")
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Tables created by hand-written SQL in their own migrations. They are modelled here because a datamodel that
+// describes the database it runs against is the only kind that can be checked against it; every column, key,
+// index and default below already exists in Postgres, replayed from the migrations, so this block changes no DDL
+// and the parity gate goes to zero differences in both directions.
+//
+// On row-level security: each of these six already carries a table-specific policy from the migration that
+// created it, and each is named in `apps/api/src/infrastructure/prisma/fixtures/batch02_mandatory_rls.json`
+// under `sqlOnly`. `scripts/gen_part11_rls.py` withholds the generic `tenant_isolation` policy from a manifest
+// table, which is why `20270114000000_rls_policy_gap_close` adds none for them - and why
+// `rls-coverage.spec.ts` states the rule as "generic policy OR the manifest's named policy" instead of
+// "generic policy, always". Both predicates are `tenant_id = wlct_current_tenant_id()`, so nothing about the
+// protection these tables have changes here.
+// ---------------------------------------------------------------------------------------------
+
+model AccountOrderSizeLimit {
+  tenantId         String   @map("tenant_id") @db.Uuid
+  accountId        String   @map("account_id") @db.Uuid
+  maxBaseQuantity  Decimal? @map("max_base_quantity") @db.Decimal(28, 12)
+  maxOrderNotional Decimal? @map("max_order_notional") @db.Decimal(28, 12)
+  notionalCurrency String?  @map("notional_currency") @db.VarChar(16)
+  revision         String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  account TradingAccount @relation(fields: [accountId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  tenant  Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, accountId])
+  @@map("account_order_size_limits")
+}
+
+model AccountOrderSizeLimitUpdateIntent {
+  tenantId   String   @map("tenant_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  keyHash    String   @map("key_hash") @db.VarChar(64)
+  intentHash String   @map("intent_hash") @db.VarChar(64)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, userId, keyHash])
+  @@map("account_order_size_limit_update_intents")
+}
+
+model CustomerDepositAddressIssuance {
+  id                            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId                      String    @map("tenant_id") @db.Uuid
+  fundingRequestId              String    @map("funding_request_id") @db.Uuid
+  accountId                     String    @map("account_id") @db.Uuid
+  clientProfileId               String?   @map("client_profile_id") @db.Uuid
+  assetId                       String    @map("asset_id") @db.VarChar(128)
+  networkId                     String    @map("network_id") @db.VarChar(64)
+  providerAssetId               String    @map("provider_asset_id") @db.VarChar(128)
+  providerNativeAssetId         String    @map("provider_native_asset_id") @db.VarChar(128)
+  providerCredentialFingerprint String    @map("provider_credential_fingerprint") @db.Char(64)
+  vaultName                     String    @map("vault_name") @db.VarChar(128)
+  providerCustomerRef           String    @map("provider_customer_ref") @db.VarChar(128)
+  vaultId                       String?   @map("vault_id") @db.VarChar(31)
+  address                       String?   @db.VarChar(512)
+  state                         String    @default("PENDING") @db.VarChar(24)
+  attemptStartedAt              DateTime  @default(now()) @map("attempt_started_at") @db.Timestamptz(6)
+  leaseToken                    String?   @map("lease_token") @db.Uuid
+  leaseUntil                    DateTime? @map("lease_until") @db.Timestamptz(6)
+  verifiedAt                    DateTime? @map("verified_at") @db.Timestamptz(6)
+  lastFailureCode               String?   @map("last_failure_code") @db.VarChar(64)
+  createdAt                     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  requestKeys    CustomerDepositAddressRequestKey[]
+  account        InstitutionalAccount               @relation(fields: [accountId], references: [id], onUpdate: NoAction)
+  asset          CustodyAsset                       @relation(fields: [assetId], references: [assetId], onUpdate: NoAction)
+  clientProfile  ClientProfile?                     @relation(fields: [clientProfileId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  fundingRequest FundingRequest                     @relation(fields: [fundingRequestId], references: [id], onUpdate: NoAction)
+  network        CustodyNetwork                     @relation(fields: [networkId], references: [networkId], onUpdate: NoAction)
+  tenant         Tenant                             @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([tenantId, fundingRequestId, assetId, networkId], map: "customer_deposit_issuance_identity")
+  @@unique([tenantId, id], map: "customer_deposit_issuance_tenant_id")
+  @@unique([providerCredentialFingerprint, vaultName], map: "customer_deposit_issuance_vault_name")
+  @@index([tenantId, accountId, createdAt], map: "customer_deposit_issuance_account_idx")
+  @@map("customer_deposit_address_issuances")
+}
+
+model CustomerDepositAddressRequestKey {
+  tenantId   String   @map("tenant_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  keyHash    String   @map("key_hash") @db.Char(64)
+  intentHash String   @map("intent_hash") @db.Char(64)
+  issuanceId String   @map("issuance_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant   Tenant                         @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user     User                           @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  issuance CustomerDepositAddressIssuance @relation(fields: [tenantId, issuanceId], references: [tenantId, id], onUpdate: NoAction, map: "customer_deposit_key_issuance_fk")
+
+  @@id([tenantId, userId, keyHash])
+  @@map("customer_deposit_address_request_keys")
+}
+
+model InstitutionalRiskPolicyUpdateIntent {
+  tenantId   String   @map("tenant_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  keyHash    String   @map("key_hash") @db.Char(64)
+  intentHash String   @map("intent_hash") @db.Char(64)
+  policyId   String   @map("policy_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  policy InstitutionalRiskPolicy @relation(fields: [policyId], references: [id], onUpdate: NoAction)
+  tenant Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user   User                    @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, userId, keyHash])
+  @@map("institutional_risk_policy_update_intents")
+}
+
+model UserPositionLimitUpdateIntent {
+  tenantId   String   @map("tenant_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  keyHash    String   @map("key_hash") @db.VarChar(64)
+  intentHash String   @map("intent_hash") @db.VarChar(64)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([tenantId, userId, keyHash])
+  @@map("user_position_limit_update_intents")
 }

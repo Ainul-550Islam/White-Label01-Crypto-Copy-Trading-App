@@ -16,7 +16,9 @@
       "require": "./dist/api-error.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "rimraf dist && tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json --watch",
@@ -27,7 +29,7 @@
     "@wlct/shared-types": "1.0.0"
   },
   "devDependencies": {
-    "rimraf": "^5.0.7",
+    "rimraf": "^6.1.4",
     "typescript": "^5.5.4"
   }
 }

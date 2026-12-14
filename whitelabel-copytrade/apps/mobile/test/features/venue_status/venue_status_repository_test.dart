@@ -4,7 +4,11 @@ import 'package:wlct_mobile/core/error/app_exception.dart';
 import 'package:wlct_mobile/features/venue_status/data/venue_status_repository.dart';
 import 'package:wlct_mobile/features/venue_status/domain/venue_status_models.dart';
 
-import '../support/http_harness.dart';
+// Two levels up, not one: this file sits a directory deeper than the other suites that use the
+// harness (test/support/http_harness.dart), and `../support/` resolved to test/features/support/ - the
+// four undefined-name errors `flutter analyze` reported, and the reason `flutter test` could not compile
+// this suite at all.
+import '../../support/http_harness.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -70,15 +74,15 @@ void main() {
 
     expect(statuses[2].blocksTrading, isTrue);
     expect(statuses[2].isOverridden, isTrue);
-    expect(statuses[2].override!.reason, 'Exchange announced a planned upgrade');
-    expect(statuses[2].override!.setBy, 'operator-1');
-    expect(statuses[2].override!.expiresAt, isNotNull);
-    expect(statuses[2].override!.revokedAt, isNull);
+    expect(statuses[2].statusOverride!.reason, 'Exchange announced a planned upgrade');
+    expect(statuses[2].statusOverride!.setBy, 'operator-1');
+    expect(statuses[2].statusOverride!.expiresAt, isNotNull);
+    expect(statuses[2].statusOverride!.revokedAt, isNull);
     expect(statuses[2].source, 'OVERRIDE');
     expect(statuses[3].blocksTrading, isTrue);
     // A null override is "no human set this", which is not the same as a revoked one.
     expect(statuses[3].isOverridden, isFalse);
-    expect(statuses[3].override, isNull);
+    expect(statuses[3].statusOverride, isNull);
 
     // A row with no state at all is UNKNOWN, and UNKNOWN never counts as usable.
     expect(statuses[4].venue, 'DERIBIT');

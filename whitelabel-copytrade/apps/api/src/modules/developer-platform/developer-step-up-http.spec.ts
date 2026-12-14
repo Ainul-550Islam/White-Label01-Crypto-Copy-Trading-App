@@ -16,7 +16,19 @@ import { FeatureFlagsService } from '../feature-flags/feature-flags.service';
 
 const actor = { tenantId: '11111111-1111-4111-8111-111111111111', userId: 'user', sessionId: 'session' };
 
+/**
+ * 30 s, not jest's 5 s default, and only the budget changes - no assertion does.
+ *
+ * These cases chain up to five supertest requests through a real Nest HTTP server. Measured alone the file
+ * finishes in 1.5 s, but on this 2 GB box a full run of the 313 API suites runs several workers at once and
+ * one of the five-request cases exceeded 5 s wall clock and failed on the timeout while every request it
+ * made was answered correctly (`developer-step-up-http.spec.ts`, full-suite run, 2026-12-03). A flaky gate
+ * is worse than a slow one: it teaches the reader to re-run rather than to read.
+ */
 describe('developer step-up HTTP boundary', () => {
+  // The typings for this jest version take (name, fn) only, so the budget is set here rather than as a third
+  // describe argument.
+  jest.setTimeout(30_000);
   let app: INestApplication;
   let proof: string | null = null;
   const hooks = { pause: jest.fn(), resume: jest.fn(), revoke: jest.fn().mockResolvedValue(undefined) };

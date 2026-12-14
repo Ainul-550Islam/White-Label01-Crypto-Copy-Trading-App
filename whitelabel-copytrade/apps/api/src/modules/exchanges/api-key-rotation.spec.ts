@@ -1,349 +1,243 @@
-// # Responsibility: proves the server-enforced prepare-confirm credential rotation preserves the active key until a verified candidate is explicitly confirmed.
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { CredentialSource } from '@prisma/client';
+// # Responsibility: proves that a replacement exchange key can never take over from a working one until the
+// # venue has accepted it, and that every refusal leaves the previous key in place.
+//
+// # The service is deliberately single-shot now (`rotate`), with the venue, the credential store and the
+// # step-up check injected as ports. The spec it replaces described `prepare`/`confirm`/`cancel` - a two-call
+// # design with `credentialVersion` on the account row and a `BITGET` venue - none of which exists any more,
+// # so it had stopped compiling and the rotation path had no test at all. Each case below states the invariant
+// # the service documents in its own header, in the order the service performs them: identity first, then the
+// # account, then the candidate, then the swap.
 
-import { ApiKeyRotationService } from './api-key-rotation.service';
-import type { ExchangeAccountRecord } from './exchange-account.repository';
-import { ExchangeEnvironment, ExchangeVenue } from './exchange.types';
+import { describe, expect, it, jest } from '@jest/globals';
+
+import {
+  ApiKeyRotationService,
+  ROTATION_STEP_UP_ACTION,
+  type RotationRequest,
+} from './api-key-rotation.service';
 
 const TENANT = '11111111-1111-4111-8111-111111111111';
 const OTHER_TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ACTOR = '22222222-2222-4222-8222-222222222222';
 const SESSION = '33333333-3333-4333-8333-333333333333';
-const OTHER_SESSION = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const ACCOUNT = '44444444-4444-4444-8444-444444444444';
-const ROTATION = '55555555-5555-4555-8555-555555555555';
 
-function createMock(): any {
-  return jest.fn();
-}
+const CANDIDATE_KEY = 'candidate-public-key-KEY9';
+const CANDIDATE_SECRET = 'candidate-private-secret';
+const CANDIDATE_PASSPHRASE = 'candidate-passphrase';
 
-function account(overrides: Partial<ExchangeAccountRecord> = {}): ExchangeAccountRecord {
-  const now = new Date('2026-11-18T00:00:00.000Z');
-  return {
-    id: ACCOUNT,
-    tenantId: TENANT,
-    userId: ACTOR,
-    exchangeId: '66666666-6666-4666-8666-666666666666',
-    venue: ExchangeVenue.BITGET,
-    label: 'Bitget demo',
-    status: 'ACTIVE' as ExchangeAccountRecord['status'],
-    environment: ExchangeEnvironment.SANDBOX,
-    isSandbox: true,
-    credentialVersion: 7,
-    credentialSource: CredentialSource.ENVELOPE_DB,
-    credentialRef: null,
-    apiKeyLastFour: 'OLD7',
-    apiKeyBlindIndex: '0'.repeat(64),
-    capabilities: [],
-    healthState: 'HEALTHY' as ExchangeAccountRecord['healthState'],
-    connectionState: 'CONNECTED' as ExchangeAccountRecord['connectionState'],
-    lastVerifiedAt: now,
-    credentialExpiresAt: null,
-    consecutiveFailures: 0,
-    lastSyncAt: null,
-    lastErrorCode: null,
-    lastErrorMessage: null,
-    liveTradingEnabled: false,
-    privateStreamEnabled: false,
-    createdAt: now,
-    updatedAt: now,
-    deletedAt: null,
-    idempotencyKey: null,
-    metadata: {},
-    ...overrides,
+function harness() {
+  const stepUp = { hasFreshProof: jest.fn(async () => true) };
+  const verifier = {
+    verify: jest.fn(async () => ({
+      ok: true,
+      code: null as string | null,
+      canTrade: true,
+      canReadData: true,
+      canWithdraw: false,
+    })),
   };
-}
-
-function prepareInput(overrides: Record<string, unknown> = {}) {
-  return {
-    tenantId: TENANT,
-    accountId: ACCOUNT,
-    actorId: ACTOR,
-    sessionId: SESSION,
-    venue: ExchangeVenue.BITGET,
-    environment: ExchangeEnvironment.SANDBOX,
-    apiKey: 'candidate-public-key',
-    apiSecret: 'candidate-private-secret',
-    passphrase: 'candidate-passphrase',
-    requestId: 'request-1',
-    ipHash: 'hash-1',
-    ...overrides,
+  const store = {
+    // Typed as nullable so a test can say "this account reads as absent" without a cast.
+    read: jest.fn(async (): Promise<{ credentialVersion: number; apiKeyLastFour: string } | null> => ({
+      credentialVersion: 7,
+      apiKeyLastFour: 'OLD7',
+    })),
+    stage: jest.fn(async () => ({ stagedId: 'staged-1' })),
+    promote: jest.fn(async () => ({ ok: true, credentialVersion: 8 })),
+    discardStaged: jest.fn(async () => undefined),
+    wipeOldMaterial: jest.fn(async () => 2),
   };
-}
+  const audit = { record: jest.fn(async () => undefined) };
 
-function confirmInput(overrides: Record<string, unknown> = {}) {
-  return {
-    tenantId: TENANT,
-    accountId: ACCOUNT,
-    rotationId: ROTATION,
-    actorId: ACTOR,
-    sessionId: SESSION,
-    venue: ExchangeVenue.BITGET,
-    environment: ExchangeEnvironment.SANDBOX,
-    requestId: 'request-2',
-    ipHash: 'hash-2',
-    ...overrides,
-  };
-}
-
-function candidate(overrides: Record<string, unknown> = {}) {
-  return {
-    id: ROTATION,
-    expectedCredentialVersion: 7,
-    credentialSource: CredentialSource.ENVELOPE_DB,
-    apiKeyCiphertext: 'sealed-public-key',
-    apiSecretCiphertext: 'sealed-private-secret',
-    passphraseCiphertext: 'sealed-passphrase',
-    encryptedDataKey: 'wrapped-key',
-    encryptionKeyId: 'test-kek',
-    apiKeyBlindIndex: 'a'.repeat(64),
-    apiKeyLastFour: 'KEY9',
-    verifiedPermissions: ['ORDERS', 'SPOT'],
-    expiresAt: new Date(Date.now() + 60_000),
-    ...overrides,
-  };
-}
-
-function venueMetadata(overrides: Record<string, unknown> = {}) {
-  return {
-    accountId: ACCOUNT,
-    venue: ExchangeVenue.BITGET,
-    environment: ExchangeEnvironment.SANDBOX,
-    isSandbox: true,
-    canTrade: true,
-    canRead: true,
-    canWithdraw: false,
-    ipRestricted: true,
-    permissions: ['SPOT_TRADE'],
-    uid: null,
-    email: null,
-    ...overrides,
-  };
-}
-
-describe('ApiKeyRotationService prepare-confirm protocol', () => {
-  // The collaborators are intentionally structural. The unit owns only this
-  // protocol and provides no database, crypto, provider, or audit fake beyond
-  // the narrow contract consumed by the tested call.
-  let prisma: any;
-  let transactions: any;
-  let accounts: any;
-  let credentials: any;
-  let provider: any;
-  let providers: any;
-  let registry: any;
-  let audit: any;
-  let service: ApiKeyRotationService;
-
-  beforeEach(() => {
-    transactions = {
-      tradingAccount: { findFirst: createMock(), updateMany: createMock() },
-      exchangeCredentialRotation: { create: createMock(), findFirst: createMock(), updateMany: createMock(), update: createMock() },
-    };
-    prisma = {
-      withTenantRls: createMock().mockImplementation(async (_tenantId: string, work: (tx: any) => Promise<unknown>) => work(transactions)),
-    };
-    accounts = { findById: createMock().mockResolvedValue(account()) };
-    credentials = {
-      stageRotationCandidate: createMock().mockReturnValue({
-        apiKeyCiphertext: 'sealed-public-key',
-        apiSecretCiphertext: 'sealed-private-secret',
-        passphraseCiphertext: 'sealed-passphrase',
-        encryptedDataKey: 'wrapped-key',
-        encryptionKeyId: 'test-kek',
-        apiKeyLastFour: 'KEY9',
-        apiKeyBlindIndex: 'a'.repeat(64),
-      }),
-      decryptRotationCandidate: createMock().mockReturnValue({
-        apiKey: 'candidate-public-key',
-        apiSecret: 'candidate-private-secret',
-        passphrase: 'candidate-passphrase',
-      }),
-      writeSecretManagerRotationCandidate: createMock().mockResolvedValue('secrets/rotation-1'),
-      destroySecretManagerRotationCandidate: createMock().mockResolvedValue(undefined),
-    };
-    provider = {
-      getServerTime: createMock().mockResolvedValue({ serverTimeMicros: '1000000', localTimeMicros: '1000000', driftMs: 0 }),
-      getAccountMetadata: createMock().mockResolvedValue(venueMetadata()),
-      getCapabilities: createMock().mockResolvedValue({
-        venue: ExchangeVenue.BITGET,
-        environment: ExchangeEnvironment.SANDBOX,
-        capabilities: ['SPOT', 'ORDERS'],
-      }),
-    };
-    providers = { validateEnvironmentBinding: createMock(), getProvider: createMock().mockReturnValue(provider) };
-    registry = { getVenue: createMock().mockReturnValue({ requiresPassphrase: true, supportedEnvironments: [ExchangeEnvironment.SANDBOX] }) };
-    audit = { record: createMock().mockResolvedValue(undefined) };
-    service = new ApiKeyRotationService(prisma, accounts, credentials, providers, registry, audit);
-  });
-
-  it('verifies and encrypts a Bitget candidate without replacing the active credential', async () => {
-    transactions.tradingAccount.findFirst.mockResolvedValue(null);
-    transactions.exchangeCredentialRotation.create.mockResolvedValue({
-      id: ROTATION,
-      apiKeyLastFour: 'KEY9',
-      expiresAt: new Date(Date.now() + 60_000),
-    });
-    transactions.exchangeCredentialRotation.updateMany.mockResolvedValue({ count: 0 });
-
-    const result = await service.prepare(prepareInput());
-
-    expect(result).toMatchObject({
-      status: 'CANDIDATE_VERIFIED',
-      rotationId: ROTATION,
-      apiKeyLastFour: 'KEY9',
-      previousKeyRetained: true,
-    });
-    expect(credentials.stageRotationCandidate).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'candidate-public-key' }));
-    expect(transactions.exchangeCredentialRotation.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({
-        accountId: ACCOUNT,
-        expectedCredentialVersion: 7,
-        credentialSource: CredentialSource.ENVELOPE_DB,
-        apiKeyCiphertext: 'sealed-public-key',
-      }),
-    }));
-    expect(transactions.tradingAccount.updateMany).not.toHaveBeenCalled();
-    const auditLog = JSON.stringify(audit.record.mock.calls);
-    expect(auditLog).not.toContain('candidate-private-secret');
-    expect(auditLog).not.toContain('candidate-passphrase');
-  });
-
-  it.each([ExchangeEnvironment.SANDBOX])(
-    'binds a replacement candidate to the exact %s environment rather than collapsing non-live accounts',
-    async (environment) => {
-      accounts.findById.mockResolvedValueOnce(account({ environment, isSandbox: true }));
-      provider.getAccountMetadata.mockResolvedValueOnce(venueMetadata({ environment, isSandbox: true }));
-      provider.getCapabilities.mockResolvedValueOnce({ venue: ExchangeVenue.BITGET, environment, capabilities: ['SPOT', 'ORDERS'] });
-      transactions.tradingAccount.findFirst.mockResolvedValue(null);
-      transactions.exchangeCredentialRotation.updateMany.mockResolvedValue({ count: 0 });
-      transactions.exchangeCredentialRotation.create.mockResolvedValue({ id: ROTATION, apiKeyLastFour: 'KEY9', expiresAt: new Date(Date.now() + 60_000) });
-
-      await expect(service.prepare(prepareInput({ environment }))).resolves.toMatchObject({ status: 'CANDIDATE_VERIFIED' });
-      expect(providers.validateEnvironmentBinding).toHaveBeenCalledWith(ExchangeVenue.BITGET, environment, true);
-    },
+  const service = new ApiKeyRotationService(
+    stepUp as never,
+    verifier as never,
+    store as never,
+    audit as never,
   );
 
-  it('refuses a withdrawal-capable candidate before it is staged', async () => {
-    provider.getAccountMetadata.mockResolvedValueOnce(venueMetadata({ canWithdraw: true, permissions: ['WITHDRAW'] }));
+  return { service, stepUp, verifier, store, audit };
+}
 
-    const result = await service.prepare(prepareInput());
+function request(overrides: Partial<RotationRequest> = {}): RotationRequest {
+  return {
+    tenantId: TENANT,
+    actorId: ACTOR,
+    sessionId: SESSION,
+    accountId: ACCOUNT,
+    venue: 'BINANCE',
+    environment: 'SANDBOX',
+    candidate: {
+      apiKey: CANDIDATE_KEY,
+      apiSecret: CANDIDATE_SECRET,
+      passphrase: CANDIDATE_PASSPHRASE,
+    },
+    requestId: 'request-1',
+    ipHash: 'a'.repeat(64),
+    ...overrides,
+  };
+}
 
-    expect(result).toMatchObject({ status: 'REFUSED', code: 'CANDIDATE_CAN_WITHDRAW', previousKeyRetained: true });
-    expect(credentials.stageRotationCandidate).not.toHaveBeenCalled();
-    expect(transactions.exchangeCredentialRotation.create).not.toHaveBeenCalled();
-  });
+describe('ApiKeyRotationService', () => {
+  it('asks for a fresh proof before it reads the account at all', async () => {
+    const { service, stepUp, store, verifier, audit } = harness();
+    stepUp.hasFreshProof.mockResolvedValueOnce(false);
 
-  it('refuses a candidate without verified venue IP allowlisting before it is staged', async () => {
-    provider.getAccountMetadata.mockResolvedValueOnce(venueMetadata({ ipRestricted: false }));
+    const result = await service.rotate(request());
 
-    const result = await service.prepare(prepareInput());
-
-    expect(result).toMatchObject({ status: 'REFUSED', code: 'CANDIDATE_IP_ALLOWLIST_REQUIRED', previousKeyRetained: true });
-    expect(credentials.stageRotationCandidate).not.toHaveBeenCalled();
-    expect(transactions.exchangeCredentialRotation.create).not.toHaveBeenCalled();
-  });
-
-  it('requires Bitget passphrase before any provider call', async () => {
-    const result = await service.prepare(prepareInput({ passphrase: '' }));
-
-    expect(result).toMatchObject({ status: 'REFUSED', code: 'PASSPHRASE_REQUIRED', previousKeyRetained: true });
-    expect(providers.getProvider).not.toHaveBeenCalled();
-    expect(credentials.stageRotationCandidate).not.toHaveBeenCalled();
-  });
-
-  it('atomically promotes only a previously verified candidate after confirmation', async () => {
-    transactions.exchangeCredentialRotation.findFirst.mockResolvedValue(candidate());
-    transactions.exchangeCredentialRotation.updateMany
-      .mockResolvedValueOnce({ count: 1 })
-      .mockResolvedValueOnce({ count: 1 });
-    transactions.tradingAccount.updateMany.mockResolvedValue({ count: 1 });
-    transactions.exchangeCredentialRotation.update.mockResolvedValue({});
-
-    const result = await service.confirm(confirmInput());
-
-    expect(result).toMatchObject({ status: 'ROTATED', code: 'ROTATION_COMPLETE', previousKeyRetained: false });
-    expect(transactions.tradingAccount.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ credentialVersion: 7 }),
-      data: expect.objectContaining({ credentialVersion: { increment: 1 }, apiKeyLastFour: 'KEY9', ipRestricted: true }),
-    }));
-    expect(transactions.exchangeCredentialRotation.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ apiKeyCiphertext: null, apiSecretCiphertext: null, passphraseCiphertext: null }),
-    }));
-  });
-
-  it('uses a separately written secret-manager candidate only after the version-guarded promotion succeeds', async () => {
-    accounts.findById.mockResolvedValueOnce(account({ credentialSource: CredentialSource.SECRET_MANAGER, credentialRef: 'secrets/active' }));
-    transactions.exchangeCredentialRotation.findFirst.mockResolvedValue(candidate({ credentialSource: CredentialSource.SECRET_MANAGER }));
-    transactions.exchangeCredentialRotation.updateMany
-      .mockResolvedValueOnce({ count: 1 })
-      .mockResolvedValueOnce({ count: 1 });
-    transactions.tradingAccount.updateMany.mockResolvedValue({ count: 1 });
-    transactions.exchangeCredentialRotation.update.mockResolvedValue({});
-
-    await expect(service.confirm(confirmInput())).resolves.toMatchObject({ status: 'ROTATED' });
-
-    expect(credentials.writeSecretManagerRotationCandidate).toHaveBeenCalledWith(expect.objectContaining({ rotationId: ROTATION }));
-    expect(transactions.tradingAccount.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ credentialRef: 'secrets/rotation-1', apiKeyCiphertext: null }),
-    }));
-  });
-
-  it('does not switch when a competing change has advanced the account version', async () => {
-    transactions.exchangeCredentialRotation.findFirst.mockResolvedValue(candidate());
-    transactions.exchangeCredentialRotation.updateMany.mockResolvedValue({ count: 1 });
-    transactions.tradingAccount.updateMany.mockResolvedValue({ count: 0 });
-
-    const result = await service.confirm(confirmInput());
-
-    expect(result).toMatchObject({ status: 'REFUSED', code: 'STALE_VERSION', previousKeyRetained: true });
-    expect(transactions.exchangeCredentialRotation.update).not.toHaveBeenCalled();
-  });
-
-  it('expires and erases candidate material without changing the active account', async () => {
-    transactions.exchangeCredentialRotation.findFirst.mockResolvedValue(candidate({ expiresAt: new Date(Date.now() - 1_000) }));
-    transactions.exchangeCredentialRotation.updateMany.mockResolvedValue({ count: 1 });
-
-    const result = await service.confirm(confirmInput());
-
-    expect(result).toMatchObject({ status: 'REFUSED', code: 'ROTATION_EXPIRED', previousKeyRetained: true });
-    expect(transactions.exchangeCredentialRotation.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ status: 'EXPIRED', apiKeyCiphertext: null, apiSecretCiphertext: null }),
-    }));
-    expect(transactions.tradingAccount.updateMany).not.toHaveBeenCalled();
-  });
-
-  it('queries candidates under matching tenant, actor, account, and session scope', async () => {
-    transactions.exchangeCredentialRotation.findFirst.mockResolvedValue(null);
-
-    await expect(service.confirm(confirmInput({ tenantId: OTHER_TENANT, sessionId: OTHER_SESSION }))).resolves.toMatchObject({
+    expect(result).toMatchObject({
       status: 'REFUSED',
-      code: 'ROTATION_NOT_FOUND',
+      code: 'STEP_UP_REQUIRED',
       previousKeyRetained: true,
+      apiKeyLastFour: null,
+    });
+    // The point of the ordering: nothing about the account is disclosed to a caller who has not proved
+    // who they are, and the venue is never probed with a candidate on their behalf.
+    expect(store.read).not.toHaveBeenCalled();
+    expect(verifier.verify).not.toHaveBeenCalled();
+    expect(stepUp.hasFreshProof).toHaveBeenCalledWith({
+      tenantId: TENANT,
+      userId: ACTOR,
+      sessionId: SESSION,
+      action: ROTATION_STEP_UP_ACTION,
+    });
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'CREDENTIAL_ROTATION_REFUSED', reasonCode: 'STEP_UP_REQUIRED' }),
+    );
+  });
+
+  it('reads another organisation\'s account as absent rather than as forbidden', async () => {
+    const { service, store, verifier } = harness();
+    store.read.mockResolvedValueOnce(null);
+
+    const result = await service.rotate(request({ tenantId: OTHER_TENANT }));
+
+    expect(result).toMatchObject({ status: 'REFUSED', code: 'ACCOUNT_NOT_FOUND', previousKeyRetained: true });
+    // The store is asked for the caller's tenant, so a foreign id and an unknown id are the same answer.
+    expect(store.read).toHaveBeenCalledWith(OTHER_TENANT, ACCOUNT);
+    expect(verifier.verify).not.toHaveBeenCalled();
+  });
+
+  it('keeps the old key when the venue cannot be reached to check the candidate', async () => {
+    const { service, verifier, store } = harness();
+    verifier.verify.mockRejectedValueOnce(new Error('venue timeout'));
+
+    const result = await service.rotate(request());
+
+    expect(result).toMatchObject({ status: 'REFUSED', code: 'CANDIDATE_UNVERIFIED', previousKeyRetained: true });
+    expect(store.stage).not.toHaveBeenCalled();
+  });
+
+  it('refuses a candidate the venue rejects, before anything is staged', async () => {
+    const { service, verifier, store } = harness();
+    verifier.verify.mockResolvedValueOnce({
+      ok: false,
+      code: 'INVALID_API_KEY',
+      canTrade: false,
+      canReadData: false,
+      canWithdraw: false,
     });
 
-    expect(prisma.withTenantRls).toHaveBeenCalledWith(OTHER_TENANT, expect.any(Function));
-    expect(transactions.exchangeCredentialRotation.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({
-        tenantId: OTHER_TENANT,
-        accountId: ACCOUNT,
-        actorId: ACTOR,
-        sessionId: OTHER_SESSION,
-      }),
-    }));
-    expect(transactions.tradingAccount.updateMany).not.toHaveBeenCalled();
+    const result = await service.rotate(request());
+
+    expect(result).toMatchObject({ status: 'REFUSED', code: 'CANDIDATE_UNVERIFIED', previousKeyRetained: true });
+    expect(store.stage).not.toHaveBeenCalled();
   });
 
-  it('erases a candidate on cancellation while leaving the account row unchanged', async () => {
-    transactions.exchangeCredentialRotation.updateMany.mockResolvedValue({ count: 1 });
+  it('refuses a withdrawal-capable candidate: that is a downgrade, not a rotation', async () => {
+    const { service, verifier, store, audit } = harness();
+    verifier.verify.mockResolvedValueOnce({
+      ok: true,
+      code: null,
+      canTrade: true,
+      canReadData: true,
+      canWithdraw: true,
+    });
 
-    const result = await service.cancel(confirmInput());
+    const result = await service.rotate(request());
 
-    expect(result).toMatchObject({ status: 'CANCELLED', code: 'ROTATION_CANCELLED', previousKeyRetained: true });
-    expect(transactions.exchangeCredentialRotation.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ status: 'CANCELLED', apiKeyCiphertext: null, apiSecretCiphertext: null }),
-    }));
-    expect(transactions.tradingAccount.updateMany).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: 'REFUSED', code: 'CANDIDATE_CAN_WITHDRAW', previousKeyRetained: true });
+    expect(store.stage).not.toHaveBeenCalled();
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({ reasonCode: 'CANDIDATE_CAN_WITHDRAW', result: 'FAILURE' }),
+    );
+  });
+
+  it('promotes under the version it read, then wipes only older material', async () => {
+    const { service, store, audit } = harness();
+
+    const result = await service.rotate(request());
+
+    expect(result).toMatchObject({
+      status: 'ROTATED',
+      code: 'ROTATION_COMPLETE',
+      previousKeyRetained: false,
+      apiKeyLastFour: 'KEY9',
+    });
+    expect(store.promote).toHaveBeenCalledWith({
+      tenantId: TENANT,
+      accountId: ACCOUNT,
+      stagedId: 'staged-1',
+      expectedVersion: 7,
+    });
+    expect(store.wipeOldMaterial).toHaveBeenCalledWith({
+      tenantId: TENANT,
+      accountId: ACCOUNT,
+      belowVersion: 8,
+    });
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'CREDENTIAL_ROTATION_COMPLETED',
+        result: 'SUCCESS',
+        reasonCode: 'ROTATION_COMPLETE',
+      }),
+    );
+  });
+
+  it('discards its own candidate when a competing rotation won the version guard', async () => {
+    const { service, store } = harness();
+    store.promote.mockResolvedValueOnce({ ok: false, credentialVersion: 8 });
+
+    const result = await service.rotate(request());
+
+    expect(result).toMatchObject({ status: 'REFUSED', code: 'STALE_VERSION', previousKeyRetained: true });
+    expect(store.discardStaged).toHaveBeenCalledWith('staged-1');
+    // Nothing is wiped: the version that won belongs to somebody else and its key is the live one.
+    expect(store.wipeOldMaterial).not.toHaveBeenCalled();
+  });
+
+  it('discards its own candidate when promotion itself fails', async () => {
+    const { service, store } = harness();
+    store.promote.mockRejectedValueOnce(new Error('store unavailable'));
+
+    const result = await service.rotate(request());
+
+    expect(result).toMatchObject({ status: 'REFUSED', code: 'STORE_UNAVAILABLE', previousKeyRetained: true });
+    expect(store.discardStaged).toHaveBeenCalledWith('staged-1');
+    expect(store.wipeOldMaterial).not.toHaveBeenCalled();
+  });
+
+  it('still reports the rotation when the old material cannot be wiped', async () => {
+    // Deliberate trade-off, asserted so it cannot drift: the new key is already live, and telling the
+    // operator it failed would invite a second rotation on top of a working one.
+    const { service, store } = harness();
+    store.wipeOldMaterial.mockRejectedValueOnce(new Error('cleanup job down'));
+
+    const result = await service.rotate(request());
+
+    expect(result).toMatchObject({ status: 'ROTATED', previousKeyRetained: false });
+  });
+
+  it('never writes candidate secret material into the audit trail', async () => {
+    const { service, audit } = harness();
+
+    await service.rotate(request());
+
+    const recorded = JSON.stringify(audit.record.mock.calls);
+    expect(recorded).not.toContain(CANDIDATE_SECRET);
+    expect(recorded).not.toContain(CANDIDATE_PASSPHRASE);
+    // The last four of the public key is the most that may appear, and only for support to recognise it.
+    expect(recorded).not.toContain(CANDIDATE_KEY);
   });
 });

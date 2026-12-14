@@ -1,0 +1,17 @@
+-- # Responsibility: add the BITGET label to the TradingVenue enum, which schema.prisma has declared since
+-- # HEAD but no migration ever created.
+--
+-- The gap was found by running CI's own drift check (`prisma migrate diff --from-migrations … --to-schema-
+-- datamodel … --exit-code`, .github/workflows/ci.yml `database` job) against a database built from the
+-- migrations: the enum in that database held BINANCE, BYBIT, OKX, KRAKEN, PAPER, while `TradingVenue` in
+-- schema.prisma - and the worker's venue router, which documents BITGET as a real read-only venue - has six
+-- labels. The Prisma client therefore accepts `BITGET` and Postgres rejects it, so any path that persists a
+-- Bitget venue fails at runtime with `invalid input value for enum "TradingVenue": "BITGET"`. Nothing in the
+-- API writes BITGET today, which is exactly why it survived: the mismatch is dormant, not harmless.
+--
+-- `IF NOT EXISTS` keeps this idempotent, and `BEFORE 'KRAKEN'` keeps the label order identical to
+-- schema.prisma's declaration order - Prisma compares enum labels as an ordered set, so appending at the end
+-- would leave a cosmetic drift behind. PostgreSQL 12+ allows ALTER TYPE … ADD VALUE inside the transaction
+-- Prisma wraps a migration in; the new label simply cannot be used by a statement in the same transaction,
+-- and this migration inserts nothing.
+ALTER TYPE "TradingVenue" ADD VALUE IF NOT EXISTS 'BITGET' BEFORE 'KRAKEN';

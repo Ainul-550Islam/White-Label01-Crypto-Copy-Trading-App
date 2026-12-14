@@ -188,7 +188,7 @@ describe('Exchange authenticated connectivity and capability evidence', () => {
   };
   const check = jest.fn<ExchangeProvider['testConnectivity']>(); const capabilities = jest.fn<ExchangeProvider['getCapabilities']>();
   const clock = jest.fn<ExchangeProvider['getServerTime']>();
-  const factory = { validateEnvironmentBinding: jest.fn<ExchangeProviderFactory['validateEnvironmentBinding']>(), getProvider: jest.fn<() => typeof provider>() };
+  const factory = { validateEnvironmentBinding: jest.fn<ExchangeProviderFactory['validateEnvironmentBinding']>(), getProvider: jest.fn(() => provider) };
   const credential = { getDecryptedCredentialsForProvider: jest.fn<ExchangeCredentialService['getDecryptedCredentialsForProvider']>() };
   const repository = { findById: jest.fn<ExchangeAccountRepository['findById']>(), updateHealth: jest.fn<ExchangeAccountRepository['updateHealth']>(),
     recordConnectivityFailure: jest.fn<ExchangeAccountRepository['recordConnectivityFailure']>() };

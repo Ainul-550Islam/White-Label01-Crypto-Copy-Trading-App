@@ -51,6 +51,11 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
   },
+  // Runs before any project. It is a no-op for the stub-backed browser projects - they set no E2E_* URL -
+  // and waits for the real stack when one is configured. Keeping it at the top level means the full-stack
+  // projects cannot be started at all until the stack answers, which is the behaviour a reviewer wants when
+  // a container failed to come up.
+  globalSetup: './tests/e2e/fullstack/global-setup.ts',
   projects: [
     {
       name: 'customer-web',
@@ -61,6 +66,38 @@ export default defineConfig({
       name: 'admin-console',
       use: { ...devices['Desktop Chrome'], baseURL: ADMIN_URL },
       testMatch: [/admin-operations\.spec\.ts$/],
+    },
+    // The full-stack projects. They point at a REAL stack started by `scripts/e2e-stack.sh up`, which is
+    // why there is no `webServer` entry for them: Playwright's webServer owns one process it can start and
+    // stop, and this is four containers plus a seeded database. `globalSetup` waits for readiness instead,
+    // so a slow container is a delay rather than a first-navigation failure.
+    //
+    // `dependencies` is deliberately empty: the journey project needs boot-and-auth to have run, and it
+    // declares that through the file order below rather than through a project dependency, because the
+    // projects share one database and Playwright would otherwise parallelise them across it.
+    {
+      name: 'fullstack-web',
+      testDir: './tests/e2e/fullstack',
+      use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_WEB_URL ?? 'http://127.0.0.1:3101' },
+      testMatch: [/boot-and-auth\.spec\.ts$/, /copy-trade-journey\.spec\.ts$/],
+      fullyParallel: false,
+      workers: 1,
+    },
+    {
+      name: 'fullstack-admin',
+      testDir: './tests/e2e/fullstack',
+      use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_ADMIN_URL ?? 'http://127.0.0.1:3102' },
+      testMatch: [/admin-operations\.spec\.ts$/],
+      fullyParallel: false,
+      workers: 1,
+    },
+    {
+      name: 'fullstack-api',
+      testDir: './tests/e2e/fullstack',
+      use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_API_URL ?? 'http://127.0.0.1:4600' },
+      testMatch: [/tenant-isolation\.spec\.ts$/, /api-get-sweep\.spec\.ts$/, /trader-onboarding\.spec\.ts$/],
+      fullyParallel: false,
+      workers: 1,
     },
   ],
   webServer: [

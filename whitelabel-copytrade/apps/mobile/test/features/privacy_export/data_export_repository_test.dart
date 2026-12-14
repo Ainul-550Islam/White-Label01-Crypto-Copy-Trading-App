@@ -4,7 +4,7 @@ import 'package:wlct_mobile/core/error/app_exception.dart';
 import 'package:wlct_mobile/features/privacy_export/data/data_export_repository.dart';
 import 'package:wlct_mobile/features/privacy_export/domain/data_export_models.dart';
 
-import '../support/http_harness.dart';
+import '../../support/http_harness.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -93,7 +93,7 @@ void main() {
         state: 'BLOCKED_BY_LEGAL_HOLD',
         extra: <String, Object?>{'legalHoldBlock': true, 'blockedReason': 'Open dispute'},
       ),
-    ]));
+    ]),);
     final List<DataExportRequest> rows = await DataExportRepository(apiClient: h.api).fetchRequests();
 
     expect(rows[0].isBlocked, isTrue);

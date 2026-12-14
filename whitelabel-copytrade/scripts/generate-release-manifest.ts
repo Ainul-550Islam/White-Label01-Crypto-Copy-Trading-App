@@ -20,6 +20,11 @@ export interface ReleaseManifestSummary {
   };
 }
 
+// Directories that are output, not release content. The first five were already here; the rest are the ones
+// this repository actually produces at run time: `terraform init` writes a provider tree measured at 525 MB in
+// this checkout, and a Playwright run writes traces and videos. Without them the manifest hashed 3,431 files
+// and 628 MB instead of 2,365 files and 69 MB - a release manifest that includes a provider binary cache is
+// describing the machine it ran on, not the thing being released.
 const EXCLUDE_DIRS = new Set([
   '.git',
   'node_modules',
@@ -30,6 +35,10 @@ const EXCLUDE_DIRS = new Set([
   '.pytest_cache',
   '__pycache__',
   '.venv',
+  '.terraform',
+  'test-results',
+  'playwright-report',
+  '.e2e-run',
 ]);
 
 /**
@@ -89,6 +98,11 @@ function walkFiles(dir: string, baseDir: string, acc: string[] = []): string[] {
     if (entry.isDirectory()) {
       walkFiles(full, baseDir, acc);
     } else if (entry.isFile()) {
+      // Live environment files are not release content. `.env`, `.env.e2e` and their relatives hold the
+      // secrets a running stack generated; hashing one puts a real credential's fingerprint into a document
+      // that ships, and listing it implies it ships too. The `*.example` templates stay: they are what a
+      // deployment reads.
+      if (/^\.env(\.|$)/.test(entry.name) && !/\.example$/.test(entry.name)) continue;
       const rel = path.relative(baseDir, full).replace(/\\/g, '/');
       // The manifest excludes itself, at every location it is written to. It is the artefact
       // being written, so a copy that hashes itself is self-referential: the hash recorded for

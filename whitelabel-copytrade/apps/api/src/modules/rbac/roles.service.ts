@@ -294,18 +294,46 @@ export class RolesService {
     return { id: roleId, deleted: true };
   }
 
-  /** Resolves the tenant-visible role records for a set of role keys. */
+  /**
+   * Resolves the tenant-visible role records for a set of role keys - ONE row per key.
+   *
+   * Every tenant owns a copy of the default roles and the platform keeps the shared templates, so a key
+   * such as `FOLLOWER` matches two rows. Returning both made every caller grant the same role twice: a
+   * freshly registered user held `FOLLOWER` twice (the tenant's copy and the template), `/auth/me` listed
+   * it twice, and anything counting assignments was off by one per duplicated key. The tenant's own copy
+   * wins, because a tenant role is the row that tenant may edit and whose permissions it owns; the shared
+   * template is the fallback for a tenant that has not been provisioned with copies (the platform tenant
+   * itself, and any tenant created before the copies existed).
+   */
   async findByKeys(tenantId: string, keys: string[]): Promise<{ id: string; key: string }[]> {
     if (keys.length === 0) {
       return [];
     }
-    return this.prisma.role.findMany({
+    const rows = await this.prisma.role.findMany({
       where: {
         key: { in: keys },
         deletedAt: null,
         OR: [{ tenantId }, { tenantId: null }],
       },
-      select: { id: true, key: true },
+      select: { id: true, key: true, tenantId: true },
+    });
+
+    const chosen = new Map<string, { id: string; key: string }>();
+    for (const row of rows) {
+      // The query already asks for this tenant's rows and the shared templates; the filter is repeated here
+      // so that a future change to the query cannot let another tenant's copy of a key win the tie.
+      if (row.tenantId !== null && row.tenantId !== tenantId) {
+        continue;
+      }
+      const existing = chosen.get(row.key);
+      if (existing === undefined || row.tenantId === tenantId) {
+        chosen.set(row.key, { id: row.id, key: row.key });
+      }
+    }
+    // Ordered by the caller's request, so an assignment list is deterministic.
+    return keys.flatMap((key) => {
+      const found = chosen.get(key);
+      return found === undefined ? [] : [found];
     });
   }
 

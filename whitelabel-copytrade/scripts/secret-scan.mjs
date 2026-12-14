@@ -25,7 +25,15 @@
  * Exit codes: 0 clean · 1 findings · 2 the scan could not run (blocked, not clean).
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -54,6 +62,56 @@ export function findScanner({ binary = null } = {}) {
   return null;
 }
 
+/**
+ * The files the repository would actually ship: `git ls-files -co --exclude-standard`, i.e. tracked
+ * files plus untracked files that are not gitignored, hardlinked into a temporary mirror.
+ *
+ * Why this exists: `gitleaks dir` in no-git mode does not consult .gitignore, so a working-tree scan
+ * reads generated artifacts - `.next` output, `apps/api/.generated` key material, and the `.env`
+ * overlays that `scripts/gen-e2e-env.mjs` deliberately fills with FRESH randomness on every run. The
+ * policy file could only silence those by path, which supposes the values can never be reviewed, and
+ * it would then also hide a `.env` somebody force-added with a real credential: an allowlisted path is
+ * skipped in the history scan too (measured - a force-added overlay with a planted secret produced
+ * "no leaks found" under a path allowlist). Mirroring the shipped set fixes that properly: generated
+ * files are not in it, a force-added `.env` IS tracked and therefore IS scanned, and the policy file
+ * keeps its all-exact-values promise.
+ *
+ * Returns null when the scan root is not a git working tree - the caller then scans the directory as
+ * before, which is the only thing it can do.
+ */
+export function materializeShippedTree(root) {
+  let listing;
+  try {
+    listing = execFileSync("git", ["ls-files", "-z", "-co", "--exclude-standard"], {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "gitleaks-tree-"));
+  let files = 0;
+  for (const relative of listing.split("\0").filter(Boolean)) {
+    const from = join(root, relative);
+    const to = join(dir, relative);
+    // A tracked path can be absent from disk (deleted, staged); it is not something to scan.
+    if (!existsSync(from)) continue;
+    mkdirSync(dirname(to), { recursive: true });
+    try {
+      linkSync(from, to);
+    } catch {
+      try {
+        copyFileSync(from, to);
+      } catch {
+        continue;
+      }
+    }
+    files += 1;
+  }
+  return { dir, files };
+}
+
 /** gitleaks exits 1 when it finds something and still writes the report, so the report is the result. */
 export function runScan({
   scanner,
@@ -62,6 +120,10 @@ export function runScan({
   history = false,
   cwd = REPO_ROOT,
 }) {
+  // Working-tree scans read the shipped file set (see materializeShippedTree); history scans read the
+  // commits themselves, which contain no generated artifacts to begin with.
+  const mirror = history ? null : materializeShippedTree(root);
+  const scanRoot = mirror && mirror.files > 0 ? mirror.dir : root;
   const reportDir = mkdtempSync(join(tmpdir(), "gitleaks-report-"));
   const reportPath = join(reportDir, "report.json");
   const args = history
@@ -82,7 +144,7 @@ export function runScan({
       ]
     : [
         "dir",
-        root,
+        scanRoot,
         "--config",
         configPath,
         "--report-format",
@@ -114,6 +176,15 @@ export function runScan({
     findings = raw === "" ? [] : JSON.parse(raw);
   }
   rmSync(reportDir, { recursive: true, force: true });
+  // Report the paths the operator knows: the mirror is an implementation detail.
+  if (mirror && mirror.files > 0) {
+    for (const finding of findings) {
+      if (typeof finding.File === "string" && finding.File.startsWith(mirror.dir)) {
+        finding.File = join(root, finding.File.slice(mirror.dir.length + 1));
+      }
+    }
+  }
+  rmSync(mirror?.dir ?? "", { recursive: true, force: true });
 
   if (exitCode !== 0 && exitCode !== 1) {
     return {
@@ -125,7 +196,7 @@ export function runScan({
       reason: stderr.trim() || stdout.trim() || `exit ${exitCode}`,
     };
   }
-  return { ran: true, exitCode, stdout, stderr, findings };
+  return { ran: true, exitCode, stdout, stderr, findings, scannedFiles: mirror?.files ?? null };
 }
 
 export function summarize(findings) {
@@ -199,7 +270,7 @@ function main(argv) {
     );
   } else {
     process.stdout.write(
-      `Secret scan (${options.history ? "full history" : "working tree"}): ${summary.total} finding(s) with the reviewed policy in .gitleaks.toml.\n`,
+      `Secret scan (${options.history ? "full history" : `working tree, ${result.scannedFiles ?? "all"} shipped files`}): ${summary.total} finding(s) with the reviewed policy in .gitleaks.toml.\n`,
     );
     if (summary.total > 0) {
       process.stdout.write(

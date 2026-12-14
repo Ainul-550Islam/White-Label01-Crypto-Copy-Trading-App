@@ -7,6 +7,22 @@
 -- set app.tenant_id for these tables; a non-tenant-aware writer fails closed.
 BEGIN;
 SET LOCAL search_path = pg_catalog, public;
+
+-- Reconciliation, not a behaviour change. `20261220000000_rls_policy_gap_close` - a generated
+-- Part 11 artifact - installed its generic `tenant_isolation` policy on `copy_budgets` five days
+-- before `20261225000000_copy_budget_rls` installed the canonical, table-specific
+-- `copy_budget_tenant_isolation`. The generator could not know that this table's policy was
+-- already promised under a specific name in `fixtures/batch02_mandatory_rls.json`, so the table
+-- ended up with two equivalent policies. The assertion below - and
+-- `customer-settings-rls-db.spec.ts` - require exactly one, and the canonical name is the specific
+-- one, so the generic leftover is the one to remove. Dropping it cannot widen access: both carried
+-- the same fail-closed predicate, and RLS on this table stays enabled and forced either way.
+--
+-- Without this line a fresh `prisma migrate deploy` from an empty database fails HERE, on the
+-- policy_count assertion, which is how this was found: the chain had never been applied to an
+-- empty PostgreSQL in this batch, so nothing had ever exercised the two policies coexisting.
+DROP POLICY IF EXISTS "tenant_isolation" ON "copy_budgets";
+
 DO $$
 DECLARE item record; policy_count integer; matching_count integer;
 BEGIN

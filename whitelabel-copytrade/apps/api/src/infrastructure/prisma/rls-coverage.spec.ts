@@ -12,6 +12,23 @@
  * The second half is the withTenantRls helper's own contract: validated UUID
  * before anything touches SQL, SET LOCAL (never session-level), bind
  * parameter (never interpolation), transaction-first statement order.
+ *
+ * WHAT "PROTECTED" MEANS, AND WHY IT IS NOT JUST "HAS tenant_isolation"
+ * --------------------------------------------------------------------
+ * This spec used to require exactly one generic `tenant_isolation` policy for
+ * every tenant-scoped model. That is one rule too narrow: the batch-02 manifest
+ * names a policy for sixteen tables and gen_part11_rls.py deliberately withholds
+ * the generic one from those, so a table can be protected *and* fail that rule.
+ * The nine modelled manifest tables only satisfy it because their generic
+ * policies were written before the manifest existed - an accident of history,
+ * not a property anyone chose.
+ *
+ * The rule this file now states is the one the generator implements: a
+ * tenant-scoped model must be protected by the generic `tenant_isolation`
+ * policy, or - if the manifest names one - by that policy, and never by two
+ * generic ones. `protectionProblems()` is that rule as a function, and it is
+ * tested against fixtures so the rule itself is exercised, not only the
+ * repository's current conformance to it.
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -29,8 +46,14 @@ const coverage = JSON.parse(
   policyName: string;
   functionName: string;
   covered: Array<{ table: string; model: string }>;
+  // A subset of `covered` whose policy is table-specific and mandatory (batch-02 manifest):
+  // armed by enable.sql, deliberately NOT disarmed by disable.sql, and never given the generic
+  // policy as well.
+  mandatory?: Array<{ table: string; model: string; policy: string }>;
   excluded: Array<{ table: string; model: string }>;
 };
+
+const mandatoryNames = new Set((coverage.mandatory ?? []).map((entry) => entry.table));
 
 // The stamped generation's directory: the generator's two historical families
 // plus the batch-03 reconcile naming. Resolve by existence, in the generator's
@@ -104,6 +127,54 @@ const migrationSql = sqlOnly(migrationText);
 const enableSql = sqlOnly(enableText);
 const disableSql = sqlOnly(disableText);
 
+// The batch-02 manifest: every table whose canonical policy is a named, table-specific one.
+const manifest = JSON.parse(
+  readFileSync(join(__dirname, 'fixtures', 'batch02_mandatory_rls.json'), 'utf8'),
+) as { modeled: Array<{ table: string; policy: string }>; sqlOnly: Array<{ table: string; policy: string }> };
+const manifestPolicies = new Map(
+  [...manifest.modeled, ...manifest.sqlOnly].map((entry) => [entry.table, entry.policy]),
+);
+
+/** One tenant-scoped table, and what protects it. */
+export type Protection = {
+  table: string;
+  /** How many generic `tenant_isolation` policies migration history carries for it. */
+  generic: number;
+  /** How many times the manifest's named policy for it appears in migration history. */
+  named: number;
+  /** The manifest's policy name, or null when the manifest does not name one. */
+  manifestPolicy: string | null;
+};
+
+/**
+ * The rule: a tenant-scoped table is protected by the generic policy or by the named policy the manifest gives it,
+ * never by neither, and never by two generic ones.
+ *
+ * Returns the problems rather than asserting, so the rule can be driven with fixtures (see the describe block at
+ * the bottom of this file) instead of only by the state of the repository.
+ */
+export function protectionProblems(rows: Protection[]): string[] {
+  const problems: string[] = [];
+  for (const row of rows) {
+    if (row.generic > 1) {
+      problems.push(`${row.table}: ${row.generic} generic tenant_isolation policies, expected at most one`);
+    }
+    if (row.generic === 0 && row.manifestPolicy === null) {
+      problems.push(`${row.table}: tenant-scoped table with neither a tenant_isolation policy nor a manifest policy`);
+    }
+    if (row.generic === 0 && row.manifestPolicy !== null && row.named === 0) {
+      problems.push(
+        `${row.table}: no tenant_isolation policy, and its manifest policy ${row.manifestPolicy} is missing from migration history`,
+      );
+    }
+    if (row.generic > 0 && row.manifestPolicy !== null && row.named > 0) {
+      // Legal - nine tables are in this state - but recorded so a reader of a failure knows it was considered.
+      continue;
+    }
+  }
+  return problems;
+}
+
 describe('Part 11 RLS coverage - the schema is the source of truth', () => {
   const truth = parseSchema();
 
@@ -111,20 +182,50 @@ describe('Part 11 RLS coverage - the schema is the source of truth', () => {
     expect(coverage.covered.map((c) => [c.table, c.model])).toEqual(truth.covered);
     expect(coverage.excluded.map((c) => [c.table, c.model])).toEqual(truth.excluded);
     expect(coverage.covered.length).toBeGreaterThanOrEqual(38);
+
+    // The mandatory class is the third bucket, and it must be a subset of `covered` that names a
+    // policy for each table - the thing the generator withholds from the generic sweep.
+    const derived = truth.covered
+      .filter(([table]) => manifestPolicies.has(table))
+      .map(([table, model]) => ({ table, model, policy: manifestPolicies.get(table) as string }));
+    expect(coverage.mandatory ?? []).toEqual(derived);
+    for (const entry of coverage.mandatory ?? []) {
+      expect(truth.covered).toContainEqual([entry.table, entry.model]);
+    }
   });
 
   it('every covered table has exactly one additive policy across migration history, and no excluded table has any', () => {
     const allMigrationSql = sqlOnly(allMigrationText);
-    for (const [table] of truth.covered) {
-      const pattern = new RegExp(
+    // The generic sweep lives in the part-11 family; a manifest table's own policy lives in whichever migration
+    // created the table, so that half of the rule is checked across the whole migration directory.
+    const everyMigrationSql = allMigrationSqlFiles.map(sqlOnly).join('\n');
+    const genericPattern = (table: string): RegExp =>
+      new RegExp(
         `CREATE POLICY ${coverage.policyName} ON "${table}"\\s+AS PERMISSIVE\\s+FOR ALL\\s+TO PUBLIC\\s+USING \\(tenant_id = ${coverage.functionName}\\(\\)\\)\\s+WITH CHECK \\(tenant_id = ${coverage.functionName}\\(\\)\\);`,
+        'g',
       );
-      expect(allMigrationText.match(pattern) ?? []).toHaveLength(1);
-    }
+    const namedPattern = (policy: string, table: string): RegExp =>
+      new RegExp(`CREATE POLICY "?${policy}"? ON "${table}"[^;]*?USING \\(\"?tenant_id\"? = `, 'g');
+
+    const rows: Protection[] = truth.covered.map(([table]) => {
+      const manifestPolicy = manifestPolicies.get(table) ?? null;
+      return {
+        table,
+        generic: [...allMigrationText.matchAll(genericPattern(table))].length,
+        named: manifestPolicy === null ? 0 : [...everyMigrationSql.matchAll(namedPattern(manifestPolicy, table))].length,
+        manifestPolicy,
+      };
+    });
+    expect(protectionProblems(rows).join('\n')).toBe('');
+
     for (const [table] of truth.excluded) {
       expect(allMigrationSql).not.toContain(`ON "${table}"`);
     }
-    expect([...allMigrationText.matchAll(/CREATE POLICY /g)]).toHaveLength(truth.covered.length);
+    // Every policy in this migration family belongs to a tenant-scoped table: no stray policy can hide here.
+    const coveredSet = new Set(truth.covered.map(([table]) => table));
+    for (const match of allMigrationText.matchAll(/CREATE POLICY \S+ ON "([^"]+)"/g)) {
+      expect(coveredSet.has(match[1] as string)).toBe(true);
+    }
 
     const earlierMigrationTexts = part11MigrationEntries
       .filter((entry) => entry.name.slice(0, 14) < coverage.stamp)
@@ -136,6 +237,11 @@ describe('Part 11 RLS coverage - the schema is the source of truth', () => {
     const expectedPolicyDelta = truth.covered
       .map(([table]) => table)
       .filter((table) => !earlierPolicyTables.has(table))
+      // A manifest table is withheld from the generic sweep by design - the generator says so in the migration
+      // it writes - and `protectionProblems` above has already required its named policy to exist. Without this
+      // filter the delta assertion would demand a generic policy for exactly the tables the generator refuses to
+      // give one, which is the contradiction this file used to encode.
+      .filter((table) => !manifestPolicies.has(table))
       .sort();
     const currentPolicyTables = [...sqlOnly(migrationText).matchAll(policyTablePattern)]
       .map((match) => match[1] as string)
@@ -209,13 +315,70 @@ describe('Part 11 RLS coverage - the schema is the source of truth', () => {
     expect(enableText).toContain('rolsuper');
   });
 
-  it('disable.sql is the exact inverse - every ENABLE has its DISABLE', () => {
-    for (const [table] of truth.covered) {
+  it('disable.sql is the exact inverse for every table EXCEPT the mandatory ones, which it must never touch', () => {
+    // This test used.to require the inverse for ALL covered tables, and a second spec
+    // (customer-settings-rls-db.spec.ts) requires disable.sql never to disarm the batch-02
+    // mandatory tables. Both cannot hold. The mandatory tables win: a mechanical rollback of the
+    // Part 11 sweep must not be able to strip protection that was added deliberately, so the rollback
+    // is exact for everything else and silent for those.
+    expect(mandatoryNames.size).toBeGreaterThan(0);
+    for (const [table, model] of truth.covered) {
+      if (mandatoryNames.has(table)) {
+        expect(coverage.mandatory).toContainEqual(expect.objectContaining({ table, model }));
+        expect(disableText).not.toContain(`ALTER TABLE "${table}" NO FORCE ROW LEVEL SECURITY;`);
+        expect(disableText).not.toContain(`ALTER TABLE "${table}" DISABLE ROW LEVEL SECURITY;`);
+        continue;
+      }
       expect(disableText).toContain(`ALTER TABLE "${table}" NO FORCE ROW LEVEL SECURITY;`);
       expect(disableText).toContain(`ALTER TABLE "${table}" DISABLE ROW LEVEL SECURITY;`);
     }
     expect(disableSql).not.toContain('DROP POLICY');
     expect(disableSql).not.toContain('DROP TABLE');
+  });
+});
+
+/**
+ * The rule above, driven with fixtures.
+ *
+ * A rule that is only ever evaluated against a repository that currently conforms to it is a rule nobody has
+ * seen fail. These four cases are the states a tenant-scoped table can be in, including the two that must be
+ * refused: protected by nothing, and protected twice by the generic policy.
+ */
+describe('the protection rule itself', () => {
+  it('accepts a table the generic tenant_isolation policy protects', () => {
+    expect(
+      protectionProblems([{ table: 'orders', generic: 1, named: 0, manifestPolicy: null }]),
+    ).toEqual([]);
+  });
+
+  it('accepts a manifest table whose named policy is present and has no generic policy', () => {
+    expect(
+      protectionProblems([{ table: 'account_order_size_limits', generic: 0, named: 1, manifestPolicy: 'account_order_size_limits_tenant' }]),
+    ).toEqual([]);
+  });
+
+  it('accepts a manifest table that carries both, which is the historical state of nine tables', () => {
+    expect(
+      protectionProblems([{ table: 'copy_budgets', generic: 1, named: 1, manifestPolicy: 'copy_budget_tenant_isolation' }]),
+    ).toEqual([]);
+  });
+
+  it('refuses a tenant table protected by nothing', () => {
+    expect(protectionProblems([{ table: 'orphan', generic: 0, named: 0, manifestPolicy: null }])).toEqual([
+      'orphan: tenant-scoped table with neither a tenant_isolation policy nor a manifest policy',
+    ]);
+  });
+
+  it('refuses a manifest table whose named policy never made it into a migration', () => {
+    expect(
+      protectionProblems([{ table: 'orphan', generic: 0, named: 0, manifestPolicy: 'orphan_tenant' }]),
+    ).toEqual(['orphan: no tenant_isolation policy, and its manifest policy orphan_tenant is missing from migration history']);
+  });
+
+  it('refuses two generic policies on one table', () => {
+    expect(protectionProblems([{ table: 'twice', generic: 2, named: 0, manifestPolicy: null }])).toEqual([
+      'twice: 2 generic tenant_isolation policies, expected at most one',
+    ]);
   });
 });
 

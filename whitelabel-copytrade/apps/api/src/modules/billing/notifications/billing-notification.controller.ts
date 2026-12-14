@@ -1,5 +1,5 @@
 // # Responsibility: bind notification data and preference/webhook mutations to authenticated tenant and user identities.
-import { Controller, Get, Post, Put, Delete, Body, Query, Param, Request, HttpCode, HttpStatus, ForbiddenException } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Query, Param, Request, HttpCode, HttpStatus, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Permission, hasAnyPermission, type AuthenticatedActor } from '@wlct/shared-types';
 import {
   AllowAnyAuthenticated,
@@ -100,7 +100,7 @@ export class BillingNotificationController {
     const tenantId = this.actorTenantId(req);
     const job = await this.jobRepository.findById(id, tenantId);
     if (!job) {
-      return { error: 'Notification not found', tenantId };
+      throw new NotFoundException('Notification not found');
     }
     return job;
   }
@@ -252,7 +252,7 @@ export class BillingNotificationController {
       eventTypes: dto.eventTypes,
       enabled: dto.enabled,
     });
-    if (!updated) return { error: 'Webhook not found' };
+    if (!updated) throw new NotFoundException('Webhook not found');
     return {
       id: updated.id,
       endpointUrl: updated.endpointUrl,
@@ -267,7 +267,7 @@ export class BillingNotificationController {
   async rotateSecret(@Request() req: BillingNotificationRequest, @Param('id') id: string, @Body() dto: RotateWebhookSecretDto) {
     const tenantId = this.actorTenantId(req);
     const updated = await this.webhookService.rotateSecret(id, tenantId, dto.newSecret);
-    if (!updated) return { error: 'Webhook not found' };
+    if (!updated) throw new NotFoundException('Webhook not found');
     return {
       id: updated.id,
       secretMasked: updated.secretMasked,
@@ -280,7 +280,11 @@ export class BillingNotificationController {
   async deleteWebhook(@Request() req: BillingNotificationRequest, @Param('id') id: string) {
     const tenantId = this.actorTenantId(req);
     const deleted = await this.webhookService.deleteSubscription(id, tenantId);
-    return { deleted, id, tenantId };
+    // `{ deleted: false }` with a 200 tells the caller the delete "succeeded" while nothing happened. A
+    // delete that removes nothing because the row is not this tenant's is a 404, for the same reason as
+    // above: the scoping makes "not yours" and "not there" the same answer, and that is the point.
+    if (!deleted) throw new NotFoundException('Webhook not found');
+    return { deleted: true, id, tenantId };
   }
 
   // Worker - admin only

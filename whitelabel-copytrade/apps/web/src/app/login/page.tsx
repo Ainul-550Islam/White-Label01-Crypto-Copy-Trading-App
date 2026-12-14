@@ -110,14 +110,44 @@ export default function LoginPage(): JSX.Element {
         </div>
         <form onSubmit={handleLogin} className="space-y-4">
           <div>
-            <label className="text-sm font-medium">Email</label>
-            <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" required className="mt-1 w-full rounded border px-3 py-2 text-sm" placeholder="you@example.com" />
+            {/* The label is associated by `htmlFor`/`id`, not merely placed above the field: without it a
+                screen reader announces an unnamed text box and a test locator cannot find it by name
+                either - the same defect wearing two hats. `apps/web/src/app/register/page.tsx` already
+                does this correctly; this form was the odd one out. */}
+            <label className="text-sm font-medium" htmlFor="login-email">
+              Email
+            </label>
+            <input
+              id="login-email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              type="email"
+              required
+              autoComplete="username"
+              className="mt-1 w-full rounded border px-3 py-2 text-sm"
+              placeholder="you@example.com"
+            />
           </div>
           <div>
-            <label className="text-sm font-medium">Password</label>
-            <input value={password} onChange={(e) => setPassword(e.target.value)} type="password" required className="mt-1 w-full rounded border px-3 py-2 text-sm" placeholder="••••••••" />
+            <label className="text-sm font-medium" htmlFor="login-password">
+              Password
+            </label>
+            <input
+              id="login-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              type="password"
+              required
+              autoComplete="current-password"
+              className="mt-1 w-full rounded border px-3 py-2 text-sm"
+              placeholder="••••••••"
+            />
           </div>
-          {error && <div className="rounded bg-red-50 p-2 text-xs text-red-700">{error}</div>}
+          {error && (
+            <div role="alert" className="rounded bg-red-50 p-2 text-xs text-red-700">
+              {error}
+            </div>
+          )}
           <button type="submit" disabled={loading} className="w-full rounded bg-primary px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{loading ? 'Signing in...' : 'Sign In'}</button>
         </form>
         <div className="mt-4">

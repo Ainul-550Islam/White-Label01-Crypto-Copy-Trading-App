@@ -58,6 +58,10 @@ class AddNoteDto(BaseModel):
     pass
 
 
+class AddRedirectUriDto(BaseModel):
+    pass
+
+
 class AdminUpdateUserDto(BaseModel):
     avatarUrl: str | None = None
     bio: str | None = None
@@ -274,6 +278,10 @@ class CheckConnectivityDto(BaseModel):
     pass
 
 
+class CheckWithdrawalDestinationDto(BaseModel):
+    pass
+
+
 class ClearRiskSwitchDto(BaseModel):
     confirm: Annotated[
         str,
@@ -361,7 +369,8 @@ class CreateCheckoutSessionRequestDto(BaseModel):
     ] = None
     planId: Annotated[str, Field(description='Canonical plan ID from billing catalog')]
     provider: Annotated[
-        str | None, Field(description='Payment provider override where allowed')
+        Literal['none', 'stripe', 'nowpayments'] | None,
+        Field(description='Payment provider override where allowed'),
     ] = None
     seats: Annotated[float | None, Field(description='Number of seats')] = None
     successUrl: Annotated[
@@ -642,6 +651,10 @@ class DatasetFileReceiptDto(BaseModel):
 
 
 class DecideReviewDto(BaseModel):
+    pass
+
+
+class DepositAddressSelectionDto(BaseModel):
     pass
 
 
@@ -1299,6 +1312,10 @@ class OAuthConsentDto(BaseModel):
     pass
 
 
+class OAuthIssueCodeDto(BaseModel):
+    pass
+
+
 class OAuthRevokeDto(BaseModel):
     pass
 
@@ -1324,6 +1341,14 @@ class OrderRecoveryDto(BaseModel):
 
 
 class ParameterSweepDto(BaseModel):
+    pass
+
+
+class PinApiVersionDto(BaseModel):
+    pass
+
+
+class PlanGrantsDto(BaseModel):
     pass
 
 
@@ -1403,6 +1428,10 @@ class ProvisionTenantRequestDto(BaseModel):
     slug: Annotated[str, Field(examples=['acme-capital'])]
 
 
+class PushDeviceDto(BaseModel):
+    pass
+
+
 class QuarantineDatasetVersionDto(BaseModel):
     reason: Annotated[
         str,
@@ -1444,6 +1473,10 @@ class RecordDatasetValidationDto(BaseModel):
 
 
 class RecoveryOrderDto(BaseModel):
+    pass
+
+
+class ReduceCopyBudgetDto(BaseModel):
     pass
 
 
@@ -1822,6 +1855,10 @@ class ScreenTransactionDto(BaseModel):
     pass
 
 
+class SetCopyBudgetDefaultCapsDto(BaseModel):
+    pass
+
+
 class SetDegradationDto(BaseModel):
     pass
 
@@ -2177,6 +2214,10 @@ class UnbindPortfolioDto(BaseModel):
     pass
 
 
+class UpdateAccountOrderSizeLimitDto(BaseModel):
+    pass
+
+
 class UpdateApplicationScopesDto(BaseModel):
     pass
 
@@ -2490,6 +2531,10 @@ class UpsertTenantSettingsDto(BaseModel):
     settings: list[TenantSettingEntryDto]
 
 
+class UserPreferencesDto(BaseModel):
+    pass
+
+
 class ValidateReportDto(BaseModel):
     pass
 
@@ -2539,6 +2584,10 @@ class VerifyTwoFactorDto(BaseModel):
 
 
 class WalkForwardDto(BaseModel):
+    pass
+
+
+class WebhookReasonDto(BaseModel):
     pass
 
 

@@ -95,9 +95,15 @@ async function request<T>(path: string, options: ClientFetchOptions, retry: bool
       signal: combinedSignal,
     });
 
+    // A refresh is only worth attempting when this browser believes it has a session: the CSRF cookie
+    // is the non-httpOnly witness that one was established. Without it (the state every page is in
+    // before sign-in, including the sign-in page's own `/auth/me` probe) the retry below can only ever
+    // fail - and it used to fail destructively, racing the login response that wrote fresh cookies.
+    const csrfToken = readCsrfCookie();
     if (
       response.status === 401 &&
       retry &&
+      csrfToken !== '' &&
       !options.skipAuthRefresh &&
       !options.appRoute &&
       !isAuthenticationFailureBody(await response.clone().json().catch(() => undefined))
@@ -105,7 +111,7 @@ async function request<T>(path: string, options: ClientFetchOptions, retry: bool
       const refreshed = await fetch('/api/auth/refresh', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'x-csrf-token': readCsrfCookie(), 'x-correlation-id': generateCorrelationId() },
+        headers: { 'x-csrf-token': csrfToken, 'x-correlation-id': generateCorrelationId() },
       });
       if (refreshed.ok) {
         return request<T>(path, options, false);

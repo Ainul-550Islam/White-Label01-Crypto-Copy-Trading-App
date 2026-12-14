@@ -463,14 +463,25 @@ def _service_transport_module() -> Any | None:
     service_root = (
         Path(__file__).resolve().parents[4] / "services" / "execution-engine"
     )
-    if not (service_root / "app" / "venue" / "binance_transport.py").is_file():
+    transport_path = service_root / "app" / "venue" / "binance_transport.py"
+    if not transport_path.is_file():
         return None
     if str(service_root) not in sys.path:
         sys.path.insert(0, str(service_root))
     try:
         import app.venue.binance_transport as module
-    except ImportError:
-        return None
+    except ImportError as error:
+        # The tree is present but importing it failed: a missing third-party
+        # dependency of the service, a bad name inside it, or an unrelated `app`
+        # package already on sys.path. Returning None here reported
+        # "services/execution-engine is not beside this library", which is false
+        # and sends the reader to the checkout instead of to the error. Measured
+        # with `pydantic_settings` absent: both proofs failed naming the checkout
+        # while the real cause was ModuleNotFoundError.
+        raise RuntimeError(
+            f"{transport_path} exists, but importing app.venue.binance_transport "
+            f"failed: {type(error).__name__}: {error}"
+        ) from error
     return module
 
 
@@ -503,11 +514,11 @@ class TestServiceTransportReplay:
         self, step: Callable[[str], Mapping[str, Any]]
     ) -> None:
         module = _service_transport_module()
-        if module is None:
-            pytest.skip(
-                "services/execution-engine is not beside this library in this "
-                "checkout; the transport proof runs in the service suite"
-            )
+        assert module is not None, (
+            "services/execution-engine is not beside this library in this checkout. This "
+            "proof runs where the release runs it - from the monorepo root - so an absent "
+            "sibling is a failure to report, not a skip to record"
+        )
         from wlct_trading.execution.credentials import (
             ExchangeCredentials,
             StaticCredentialProvider,
@@ -571,11 +582,11 @@ class TestServiceTransportReplay:
         self,
     ) -> None:
         module = _service_transport_module()
-        if module is None:
-            pytest.skip(
-                "services/execution-engine is not beside this library in this "
-                "checkout; the transport proof runs in the service suite"
-            )
+        assert module is not None, (
+            "services/execution-engine is not beside this library in this checkout. This "
+            "proof runs where the release runs it - from the monorepo root - so an absent "
+            "sibling is a failure to report, not a skip to record"
+        )
         from wlct_trading.exchanges.binance.signing import SignedRequest
 
         queued = _QueuedSender([])
@@ -613,13 +624,10 @@ def _live_requested() -> bool:
     return os.environ.get(_LIVE_ENV, "").strip() in {"1", "true", "TRUE", "yes"}
 
 
-pytestmark_live = pytest.mark.skipif(
-    not (_live_requested() and _live_pair()),
-    reason=(
-        f"the live testnet proof is opt-in: set {_LIVE_ENV}=1 together with "
-        f"{_API_KEY_ENV} and {_API_SECRET_ENV}"
-    ),
-)
+# `pytest.mark.live` is the whole gate: pyproject.toml sets `addopts = -m 'not live'`,
+# so a bare `pytest` deselects the class. There is no skipif - an operator who runs
+# `pytest -m live` has asked for the proof, so a missing key pair fails the run with the
+# variables named (`_live_adapters`) instead of reporting a skip.
 
 
 def _live_adapters() -> tuple[BinanceTradingAdapter, Any, list[Any], Any | None, Any]:
@@ -640,6 +648,11 @@ def _live_adapters() -> tuple[BinanceTradingAdapter, Any, list[Any], Any | None,
     from wlct_trading.exchanges.binance.trading import BinanceAccountAdapter
 
     pair = _live_pair()
+    assert pair is not None, (
+        f"the live testnet proof was asked for but {_API_KEY_ENV} / {_API_SECRET_ENV} is "
+        "empty; a live proof with no credentials is a failure, not a skip"
+    )
+    assert _live_requested(), f"set {_LIVE_ENV}=1 to run the live testnet proof"
     assert pair is not None, "the live suite must not run without credentials"
     credentials = StaticCredentialProvider(
         [
@@ -716,7 +729,7 @@ def _live_adapters() -> tuple[BinanceTradingAdapter, Any, list[Any], Any | None,
     return trading, account, sent, transport, clock
 
 
-@pytestmark_live
+@pytest.mark.live
 class TestLiveTestnetRoundTrip:
     """The same sequence against the real testnet, when an operator opts in."""
 

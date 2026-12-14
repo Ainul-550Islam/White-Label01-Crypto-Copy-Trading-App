@@ -70,3 +70,23 @@ desktop.ini
 
 # Generated SPDX SBOM (release-gates/security.yml regenerate it; never commit an artifact)
 whitelabel-sbom*.spdx.json
+
+# Full-stack E2E and demo environments: generated per run by scripts/gen-e2e-env.mjs, mode 0600, never committed
+.env.e2e
+.env.demo
+
+# Playwright output: report, traces, screenshots, and the runner's own evidence
+/test-results/
+/playwright-report/
+/.e2e-run/
+
+# Terraform: `terraform init` writes provider plugins into the working tree, and nothing here listed them.
+# Measured while running CI's own terraform job in this sandbox: after `terraform init -backend=false` the
+# tree carried an untracked `.terraform/` directory (provider binaries, hundreds of megabytes on a real
+# provider set) that `git add -A` would happily commit. The lock file is committed on purpose - it is what
+# `-lockfile=readonly` verifies - so only the generated directory and the state are ignored.
+.terraform/
+.terraform/**
+*.tfstate
+*.tfstate.*
+crash.log

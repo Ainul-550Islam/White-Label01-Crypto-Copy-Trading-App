@@ -1,5 +1,6 @@
 import { failClosedMoneyOperation } from '../../../common/money-path-failure';
 import { Injectable, Logger } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../infrastructure/prisma/prisma.service';
 import { BillingEventService } from './billing-event.service';
 
@@ -8,6 +9,15 @@ import { BillingEventService } from './billing-event.service';
  * Authoritative for subscription lifecycle events -> notifications.
  * Never mutates subscription state, only notifies.
  */
+
+/** A subscription with the plan the notification text needs. */
+const SUBSCRIPTION_PLAN_INCLUDE = { plan: true } satisfies Prisma.TenantSubscriptionInclude;
+type SubscriptionWithPlan = Prisma.TenantSubscriptionGetPayload<{ include: typeof SUBSCRIPTION_PLAN_INCLUDE }>;
+
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return typeof error === 'string' ? error : 'unknown error';
+}
 
 @Injectable()
 export class SubscriptionEventService {
@@ -22,34 +32,40 @@ export class SubscriptionEventService {
     const now = new Date();
     const threshold = new Date(now.getTime() + daysBefore * 24 * 60 * 60 * 1000);
 
-    let trials: any[] = [];
+    let trials: SubscriptionWithPlan[] = [];
     try {
       trials = await this.prisma.tenantSubscription.findMany({
         where: {
           status: 'TRIALING',
           trialEndsAt: { gte: now, lte: threshold },
         },
-        include: { plan: true },
+        include: SUBSCRIPTION_PLAN_INCLUDE,
       });
-    } catch (e: any) {
-      this.logger.warn(`Failed to fetch trials ending: ${e.message}`);
+    } catch (e) {
+      this.logger.warn(`Failed to fetch trials ending: ${messageOf(e)}`);
       return { checked: 0, notified: 0 };
     }
 
     let notified = 0;
     for (const sub of trials) {
+      if (!sub.trialEndsAt) {
+        // The query bounds `trialEndsAt`, so this is unreachable in practice; asserted rather than
+        // force-unwrapped so a null can never reach the notification text.
+        this.logger.warn(`Skipping trial-ending notification for ${sub.id}: subscription has no trial end`);
+        continue;
+      }
       try {
         await this.billingEventService.onTrialEnding({
           tenantId: sub.tenantId,
           subscriptionId: sub.id,
           planName: sub.plan?.name || sub.plan?.code || 'Plan',
-          trialEndsAt: sub.trialEndsAt!.toISOString(),
+          trialEndsAt: sub.trialEndsAt.toISOString(),
           supportEmail: process.env.SUPPORT_EMAIL || 'support@example.com',
           appName: process.env.APP_NAME || 'WLCT',
         });
         notified++;
-      } catch (e: any) {
-        this.logger.warn(`Failed to notify trial ending for ${sub.id}: ${e.message}`);
+      } catch (e) {
+        this.logger.warn(`Failed to notify trial ending for ${sub.id}: ${messageOf(e)}`);
       }
     }
 
@@ -61,14 +77,14 @@ export class SubscriptionEventService {
     const startWindow = new Date(now.getTime() - (daysAfter + 1) * 24 * 60 * 60 * 1000);
     const endWindow = new Date(now.getTime() - daysAfter * 24 * 60 * 60 * 1000);
 
-    let trials: any[] = [];
+    let trials: SubscriptionWithPlan[] = [];
     try {
       trials = await this.prisma.tenantSubscription.findMany({
         where: {
           status: 'TRIALING',
           createdAt: { gte: startWindow, lte: endWindow },
         },
-        include: { plan: true },
+        include: SUBSCRIPTION_PLAN_INCLUDE,
       });
     } catch {
       return { checked: 0, notified: 0 };
@@ -76,12 +92,18 @@ export class SubscriptionEventService {
 
     let notified = 0;
     for (const sub of trials) {
+      if (!sub.trialEndsAt) {
+        // A TRIALING row with no recorded end date: the previous `|| now + 14 days` put an invented date in
+        // a customer-facing email. The date is now reported as unknown instead.
+        this.logger.warn(`Skipping trial-starting notification for ${sub.id}: subscription has no trial end`);
+        continue;
+      }
       try {
         await this.billingEventService.onTrialStarting({
           tenantId: sub.tenantId,
           subscriptionId: sub.id,
           planName: sub.plan?.name || sub.plan?.code || 'Plan',
-          trialEndsAt: sub.trialEndsAt?.toISOString() || new Date(now.getTime() + 14 * 86400000).toISOString(),
+          trialEndsAt: sub.trialEndsAt.toISOString(),
           supportEmail: process.env.SUPPORT_EMAIL || 'support@example.com',
           appName: process.env.APP_NAME || 'WLCT',
         });
@@ -109,8 +131,8 @@ export class SubscriptionEventService {
         supportEmail: process.env.SUPPORT_EMAIL || 'support@example.com',
         appName: process.env.APP_NAME || 'WLCT',
       });
-    } catch (e: any) {
-      this.logger.warn(`Failed to notify subscription changed: ${e.message}`);
+    } catch (e) {
+      this.logger.warn(`Failed to notify subscription changed: ${messageOf(e)}`);
     }
   }
 
@@ -129,8 +151,8 @@ export class SubscriptionEventService {
         supportEmail: process.env.SUPPORT_EMAIL || 'support@example.com',
         appName: process.env.APP_NAME || 'WLCT',
       });
-    } catch (e: any) {
-      this.logger.warn(`Failed to notify cancellation scheduled: ${e.message}`);
+    } catch (e) {
+      this.logger.warn(`Failed to notify cancellation scheduled: ${messageOf(e)}`);
     }
   }
 
@@ -149,8 +171,8 @@ export class SubscriptionEventService {
         supportEmail: process.env.SUPPORT_EMAIL || 'support@example.com',
         appName: process.env.APP_NAME || 'WLCT',
       });
-    } catch (e: any) {
-      this.logger.warn(`Failed to notify resumed: ${e.message}`);
+    } catch (e) {
+      this.logger.warn(`Failed to notify resumed: ${messageOf(e)}`);
     }
   }
 }

@@ -177,6 +177,14 @@ services:
       # working deliberately. A wrong panel row, not a missing one, is the failure mode this
       # part was written against.
       EXECUTION_ENGINE_URL: http://execution-engine:8093
+      # Batch 06: OPTIONAL per-venue engines. Empty by default, which is the default
+      # stack - one engine, Binance, exactly as before. With the `venue-bybit` or
+      # `venue-okx` profile the operator sets, for example:
+      #   EXECUTION_ENGINE_URLS={"bybit":"http://execution-engine-bybit:8093"}
+      # Validated at worker boot (known venues, http(s), one venue per engine); a venue
+      # with no entry fails its jobs once with ENGINE_NOT_CONFIGURED_FOR_VENUE instead
+      # of being quietly sent to the Binance engine.
+      EXECUTION_ENGINE_URLS: ${EXECUTION_ENGINE_URLS:-}
       EXECUTION_ENGINE_TOKEN: ${EXECUTION_INTERNAL_TOKEN:-}
       # The API enqueues; the standalone worker consumes. Running the worker
       # inline as well would double-process every job.
@@ -354,6 +362,116 @@ services:
     networks:
       - wlct-internal
 
+  # ---------------------------------------------------------------------------
+  # Batch 06 / §3: opt-in per-venue engines. The default stack above is untouched -
+  # these two services carry `profiles`, so `docker compose up` starts neither.
+  #
+  #   docker compose --profile venue-bybit up
+  #   docker compose --profile venue-okx up
+  #
+  # Why a second process rather than a parameter: `EXECUTION_VENUE` is read once, at
+  # composition, and it decides which venue stack (transport, clock, attestor, user
+  # stream) the process builds. One process serving two venues would need two of
+  # everything and would still answer /internal/v1/status with one venue's facts - which
+  # is the crossed-URL failure the API's routing table turns into a VENUE_MISMATCH.
+  #
+  # Each service has its own container name, its own instance id (so logs and leader
+  # claims are attributable) and its own credential prefix. Nothing here writes a
+  # secret: `EXECUTION_CREDENTIAL_SOURCE=environment` reads WLCT_BYBIT__API_KEY (or
+  # WLCT_OKX__API_KEY / __API_SECRET / __API_PASSPHRASE) from the host `.env`, exactly
+  # as the Binance default does.
+  execution-engine-bybit:
+    profiles: ["venue-bybit"]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/execution-engine.Dockerfile
+      target: runtime
+    container_name: wlct-execution-engine-bybit
+    <<: *default-restart
+    logging: *default-logging
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      SERVICE_PORT: 8093
+      EXECUTION_ENGINE_HOST: 0.0.0.0
+      EXECUTION_INSTANCE_ID: ${EXECUTION_INSTANCE_ID:-execution-engine-1}-bybit
+      EXECUTION_INTERNAL_TOKEN: ${EXECUTION_INTERNAL_TOKEN:?EXECUTION_INTERNAL_TOKEN is required for the execution engine}
+      EXECUTION_MODE: simulated
+      EXECUTION_DRY_RUN: ${EXECUTION_DRY_RUN:-true}
+      # The selector this whole profile exists for.
+      EXECUTION_VENUE: bybit
+      EXECUTION_VENUE_MARKET: spot
+      # Bybit's testnet host is chosen by the engine's own testnet flag, not by a URL
+      # here; the transport refuses any base URL outside its two-host allowlist.
+      EXECUTION_VENUE_TESTNET: ${EXECUTION_VENUE_TESTNET:-true}
+      EXECUTION_STORE_BACKEND: ${EXECUTION_STORE_BACKEND:-memory}
+      EXECUTION_POSTGRES_DSN: ${EXECUTION_POSTGRES_DSN:-}
+      # Credentials come from the environment with Bybit's own prefix. The pair is
+      # WLCT_BYBIT__API_KEY / WLCT_BYBIT__API_SECRET; there is no passphrase on Bybit.
+      EXECUTION_CREDENTIAL_SOURCE: ${EXECUTION_CREDENTIAL_SOURCE:-none}
+      EXECUTION_CREDENTIAL_ENV_PREFIX: ${EXECUTION_CREDENTIAL_ENV_PREFIX:-WLCT_BYBIT}
+      EXECUTION_CREDENTIAL_TENANT_ID: ${EXECUTION_CREDENTIAL_TENANT_ID:-tenant-1}
+      EXECUTION_CREDENTIAL_ACCOUNT_ID: ${EXECUTION_CREDENTIAL_ACCOUNT_ID:-account-1}
+      EXECUTION_PLACEMENT_REQUIRE_IP_ALLOWLIST: ${EXECUTION_PLACEMENT_REQUIRE_IP_ALLOWLIST:-true}
+      OBSERVABILITY_ENABLED: ${OBSERVABILITY_ENABLED:-true}
+    expose:
+      - "8093"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - wlct-internal
+
+  execution-engine-okx:
+    profiles: ["venue-okx"]
+    build:
+      context: .
+      dockerfile: infrastructure/docker/execution-engine.Dockerfile
+      target: runtime
+    container_name: wlct-execution-engine-okx
+    <<: *default-restart
+    logging: *default-logging
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      SERVICE_PORT: 8093
+      EXECUTION_ENGINE_HOST: 0.0.0.0
+      EXECUTION_INSTANCE_ID: ${EXECUTION_INSTANCE_ID:-execution-engine-1}-okx
+      EXECUTION_INTERNAL_TOKEN: ${EXECUTION_INTERNAL_TOKEN:?EXECUTION_INTERNAL_TOKEN is required for the execution engine}
+      EXECUTION_MODE: simulated
+      EXECUTION_DRY_RUN: ${EXECUTION_DRY_RUN:-true}
+      EXECUTION_VENUE: okx
+      EXECUTION_VENUE_MARKET: spot
+      # Demo trading on OKX is the LIVE host plus `x-simulated-trading: 1`; the flag is
+      # what makes the transport send that header, and the transport refuses a demo
+      # runtime that did not request demo mode.
+      EXECUTION_VENUE_TESTNET: ${EXECUTION_VENUE_TESTNET:-true}
+      EXECUTION_STORE_BACKEND: ${EXECUTION_STORE_BACKEND:-memory}
+      EXECUTION_POSTGRES_DSN: ${EXECUTION_POSTGRES_DSN:-}
+      # OKX needs THREE credentials: key, secret and the passphrase chosen when the key
+      # was created (WLCT_OKX__API_PASSPHRASE). A wrong passphrase produces a signature
+      # error that reads like a clock problem, which is why the engine's own runtime
+      # tests pin its redaction.
+      EXECUTION_CREDENTIAL_SOURCE: ${EXECUTION_CREDENTIAL_SOURCE:-none}
+      EXECUTION_CREDENTIAL_ENV_PREFIX: ${EXECUTION_CREDENTIAL_ENV_PREFIX:-WLCT_OKX}
+      EXECUTION_CREDENTIAL_TENANT_ID: ${EXECUTION_CREDENTIAL_TENANT_ID:-tenant-1}
+      EXECUTION_CREDENTIAL_ACCOUNT_ID: ${EXECUTION_CREDENTIAL_ACCOUNT_ID:-account-1}
+      EXECUTION_PLACEMENT_REQUIRE_IP_ALLOWLIST: ${EXECUTION_PLACEMENT_REQUIRE_IP_ALLOWLIST:-true}
+      OBSERVABILITY_ENABLED: ${OBSERVABILITY_ENABLED:-true}
+    expose:
+      - "8093"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - wlct-internal
+
   worker:
     build:
       context: .
@@ -393,6 +511,14 @@ services:
       WORKER_MAX_DEFERS: ${WORKER_MAX_DEFERS:-30}
       WORKER_SHUTDOWN_TIMEOUT_MS: ${WORKER_SHUTDOWN_TIMEOUT_MS:-10000}
       EXECUTION_ENGINE_URL: http://execution-engine:8093
+      # Batch 06: OPTIONAL per-venue engines. Empty by default, which is the default
+      # stack - one engine, Binance, exactly as before. With the `venue-bybit` or
+      # `venue-okx` profile the operator sets, for example:
+      #   EXECUTION_ENGINE_URLS={"bybit":"http://execution-engine-bybit:8093"}
+      # Validated at worker boot (known venues, http(s), one venue per engine); a venue
+      # with no entry fails its jobs once with ENGINE_NOT_CONFIGURED_FOR_VENUE instead
+      # of being quietly sent to the Binance engine.
+      EXECUTION_ENGINE_URLS: ${EXECUTION_ENGINE_URLS:-}
       # One secret, two names: the engine validates EXECUTION_INTERNAL_TOKEN,
       # the worker presents it as EXECUTION_ENGINE_TOKEN.
       EXECUTION_ENGINE_TOKEN: ${EXECUTION_INTERNAL_TOKEN:-}

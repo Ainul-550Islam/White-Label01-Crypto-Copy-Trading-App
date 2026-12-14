@@ -84,16 +84,18 @@ describeDb('copy_budget_reduction_intents RLS (batch-03 reconcile)', () => {
     await Promise.all([admin.$disconnect(), db.$disconnect()]);
   });
 
-  it('table carries the tenant_isolation policy both enabled and forced', async () => {
+  it('table carries exactly one policy - its canonical mandatory one - enabled and forced', async () => {
     // New rows land under admin, read under RLS: the class flags must be on
-    // or the policy is ornamental. The `policy_exists` join PROVES the
-    // tenant_isolation policy name matches the batch-03 generator output.
+    // or the policy is ornamental. `policy_exists` pins the canonical name from
+    // the batch-02 mandatory manifest, and `policy_count` pins that the generic
+    // Part 11 sweep no longer leaves a second, equivalent policy beside it.
     const rows = await admin.$queryRaw<
       Array<{
         relname: string;
         relrowsecurity: boolean;
         relforcerowsecurity: boolean;
         policy_exists: boolean;
+        policy_count: bigint;
       }>
     >`
       SELECT c.relname,
@@ -101,8 +103,9 @@ describeDb('copy_budget_reduction_intents RLS (batch-03 reconcile)', () => {
              c.relforcerowsecurity,
              EXISTS (
                SELECT 1 FROM pg_policies p
-               WHERE p.tablename = c.relname AND p.policyname = 'tenant_isolation'
-             ) AS policy_exists
+               WHERE p.tablename = c.relname AND p.policyname = 'copy_budget_reduction_tenant_isolation'
+             ) AS policy_exists,
+             (SELECT count(*) FROM pg_policies p WHERE p.tablename = c.relname) AS policy_count
       FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public'
@@ -112,6 +115,7 @@ describeDb('copy_budget_reduction_intents RLS (batch-03 reconcile)', () => {
     expect(rows[0].relrowsecurity).toBe(true);
     expect(rows[0].relforcerowsecurity).toBe(true);
     expect(rows[0].policy_exists).toBe(true);
+    expect(rows[0].policy_count).toBe(1n);
   });
 
   it('RLS visibility: a tenant sees only its own reduction intents', async () => {

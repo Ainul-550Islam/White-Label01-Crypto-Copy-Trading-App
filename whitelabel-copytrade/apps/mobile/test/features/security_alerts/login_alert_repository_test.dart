@@ -4,7 +4,7 @@ import 'package:wlct_mobile/core/error/app_exception.dart';
 import 'package:wlct_mobile/features/security_alerts/data/login_alert_repository.dart';
 import 'package:wlct_mobile/features/security_alerts/domain/login_alert_models.dart';
 
-import '../support/http_harness.dart';
+import '../../support/http_harness.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -77,7 +77,7 @@ void main() {
   test('a bare array is accepted and a missing envelope degrades to an empty list', () async {
     final HttpHarness array = HttpHarness((options) => FixtureResponse.ok(<Object?>[
       <String, Object?>{'id': 'evt-3', 'type': 'NEW_DEVICE_LOGIN', 'severity': 'MEDIUM'},
-    ]));
+    ]),);
     final List<LoginAlert> rows = await LoginAlertRepository(apiClient: array.api).fetchAlerts();
     expect(rows.single.isNewDevice, isTrue);
     expect(rows.single.createdAt, isNull);

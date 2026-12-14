@@ -178,7 +178,7 @@ export class CopyExecutionService {
 
     let traderUserId: string;
     try {
-      const profile = await (this.prisma as any).traderProfile?.findFirst({
+      const profile = await this.prisma.traderProfile?.findFirst({
         where: { id: input.traderId, tenantId: input.tenantId },
         select: { userId: true, verificationState: true },
       });
@@ -198,7 +198,7 @@ export class CopyExecutionService {
 
     // Compliance BLOCK must prevent copy
     try {
-      const complianceCase = await (this.prisma as any).complianceCase?.findFirst({ where: { tenantId: input.tenantId, userId: traderUserId, decision: 'BLOCK', state: { in: ['OPEN', 'IN_REVIEW', 'ESCALATED'] } } });
+      const complianceCase = await this.prisma.complianceCase?.findFirst({ where: { tenantId: input.tenantId, userId: traderUserId, decision: 'BLOCK', state: { in: ['OPEN', 'IN_REVIEW', 'ESCALATED'] } } });
       if (complianceCase) {
         this.logger.warn(`Leader event blocked by compliance trader=${input.traderId} user=${traderUserId}`);
         return { processed: 0, skipped: 0, blocked: 1, executions: [] };
@@ -780,7 +780,7 @@ export class CopyExecutionService {
 
     // Compliance/security checks for follower
     try {
-      const followerCompliance = await (this.prisma as any).complianceCase?.findFirst({ where: { tenantId, userId: subscription.followerId, decision: 'BLOCK', state: { in: ['OPEN', 'IN_REVIEW', 'ESCALATED'] } } });
+      const followerCompliance = await this.prisma.complianceCase?.findFirst({ where: { tenantId, userId: subscription.followerId, decision: 'BLOCK', state: { in: ['OPEN', 'IN_REVIEW', 'ESCALATED'] } } });
       if (followerCompliance) {
         const blocked = await this.executionRepo.create({
           tenantId,
@@ -804,7 +804,7 @@ export class CopyExecutionService {
         await this.executionRepo.updateStatus(blocked.id, tenantId, CopyExecutionStatus.BLOCKED, { failureReason: 'Follower blocked by compliance' });
         return { ...blocked, status: CopyExecutionStatus.BLOCKED };
       }
-    } catch (error) {
+    } catch {
       // Failure to read the follower's restriction is not permission to trade.
       // Do not leak a database error into the customer-visible execution result.
       this.logger.warn(`Follower compliance lookup failed for subscription ${subscription.id}`);
@@ -998,7 +998,7 @@ export class CopyExecutionService {
     this.logger.log(`Copy execution created tenant=${tenantId} execution=${execution.id} follower=${subscription.followerId} qty=${followerIntent.quantity}`);
 
     // Audit
-    await (this.prisma as any).copyTradingAuditLog?.create({
+    await this.prisma.copyTradingAuditLog?.create({
       data: {
         id: randomUUID(),
         tenantId,

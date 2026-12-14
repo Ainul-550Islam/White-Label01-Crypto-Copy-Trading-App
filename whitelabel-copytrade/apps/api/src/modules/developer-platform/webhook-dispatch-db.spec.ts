@@ -158,7 +158,7 @@ const rlsUrl = process.env.BATCH02_TEST_RLS_DATABASE_URL;
     expect(post).not.toHaveBeenCalled();
     await admin.developerWebhookSubscription.update({ where: { id: subA }, data: { state: 'ACTIVE', revokedAt: null } });
     const invalid = await project(tenantA);
-    await admin.developerWebhookDelivery.update({ where: { id: invalid.deliveryIds[0] }, data: { payload: { secret: 'should-never-leave' } } });
+    await admin.developerWebhookDelivery.update({ where: { id: invalid.deliveryIds[0] }, data: { payload: { secret: 'test-internal-should-never-leave' } } });
     expect(await processor.processTenantOnce(tenantA)).toBe(true);
     expect((await admin.developerWebhookDelivery.findUniqueOrThrow({ where: { id: invalid.deliveryIds[0] } })).state).toBe('FAILED');
     expect(post).not.toHaveBeenCalled();

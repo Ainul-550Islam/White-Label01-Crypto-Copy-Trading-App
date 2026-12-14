@@ -54,7 +54,10 @@ class DataExportRepository {
         'jurisdiction': jurisdiction,
         'idempotencyKey': idempotencyKey,
         'correlationId': correlationId,
-        if (reason != null && reason.isNotEmpty) 'reason': reason,
+        // Trimmed, and blank is the same as absent: a reason of spaces is not a reason, and the test that
+        // pins this (`an optional reason is sent only when it is not blank`) was failing because `isNotEmpty`
+        // let `'   '` through to the API.
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
       },
       idempotencyKey: idempotencyKey,
       parser: (Object? data) => DataExportRequest.fromJson(JsonRead.map(data)),

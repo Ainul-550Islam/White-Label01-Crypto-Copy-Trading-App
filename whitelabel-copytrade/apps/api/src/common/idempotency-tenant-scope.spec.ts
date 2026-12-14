@@ -8,6 +8,7 @@ import { PayoutRepository } from '../modules/billing/fees/payout.repository';
 import { BillingLedgerRepository } from '../modules/billing/finance/billing-ledger.repository';
 import { NotificationJobRepository } from '../modules/billing/notifications/notification-job.repository';
 import { UsageEventRepository } from '../modules/billing/usage/usage-event.repository';
+import { UsageScope } from '../modules/billing/usage/usage-metering.types';
 import { ComplianceCaseRepository } from '../modules/compliance/compliance-case.repository';
 import { ClientProfileRepository } from '../modules/client-lifecycle/client-profile.repository';
 import { CopyExecutionRepository } from '../modules/copy-trading/copy-execution.repository';
@@ -79,7 +80,7 @@ const CASES: ScopeCase[] = [
         tenantId,
         amount: '10.00',
         currency: 'USD',
-        destination: { type: 'BANK', reference: `dest-${variant}` } as any,
+        destination: { type: 'bank_account', reference: `dest-${variant}`, maskedReference: `****${variant}`, currency: 'USD' } as any,
         provider: 'MANUAL' as any,
         status: 'PENDING' as any,
         idempotencyKey,
@@ -106,8 +107,8 @@ const CASES: ScopeCase[] = [
     create: (prisma, tenantId, idempotencyKey, variant) =>
       new NotificationJobRepository(prisma).create({
         tenantId,
-        recipient: { email: `${variant}@demo.test` },
-        eventKey: 'INVOICE_ISSUED' as any,
+        recipient: { tenantId, email: `${variant}@demo.test`, type: 'tenant_admin' as const },
+        eventKey: 'INVOICE_CREATED' as any,
         channel: 'EMAIL' as any,
         templateKey: 'invoice-issued',
         locale: 'en',
@@ -116,7 +117,7 @@ const CASES: ScopeCase[] = [
         deliveryStatus: 'PENDING' as any,
         maxAttempts: 3,
         idempotencyKey,
-        safePayload: {},
+        safePayload: { tenantId },
       }),
   },
   {
@@ -125,7 +126,7 @@ const CASES: ScopeCase[] = [
     create: (prisma, tenantId, idempotencyKey, variant) =>
       new UsageEventRepository(prisma).create({
         tenantId,
-        meterKey: 'api_calls' as any,
+        meterKey: 'API_REQUESTS' as any,
         scope: 'TENANT' as any,
         quantity: 1,
         unit: 'COUNT' as any,
@@ -133,13 +134,13 @@ const CASES: ScopeCase[] = [
         sourceId: `source-${variant}`,
         sourceEventId: `event-${variant}`,
         periodId: '2026-10',
-        periodType: 'MONTHLY' as any,
+        periodType: 'CALENDAR_MONTH' as any,
         periodStart: new Date('2026-10-01T00:00:00Z'),
         periodEnd: new Date('2026-11-01T00:00:00Z'),
         timestamp: new Date('2026-10-02T00:00:00Z'),
         idempotencyKey,
-        processingState: 'PENDING' as any,
-        dimensions: {},
+        processingState: 'RECEIVED' as any,
+        dimensions: { tenantId, scope: UsageScope.TENANT },
       }),
   },
   {

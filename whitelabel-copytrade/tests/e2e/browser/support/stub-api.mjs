@@ -26,6 +26,7 @@ import { createServer } from 'node:http';
 import {
   E2E_ACCESS_TOKEN,
   E2E_REFRESH_TOKEN,
+  E2E_TENANT_ID,
   E2E_USER,
   activeRestrictions,
   complianceCases,
@@ -296,6 +297,26 @@ export function createStubApi({ port = DEFAULT_PORT, host = '127.0.0.1' } = {}) 
       method: 'GET',
       path: `/${API_VERSION}/notifications/unread-count`,
       handler: () => ok({ unread: 0 }),
+    },
+    // The header bell reads the billing inbox, not the legacy notifications route above: the badge
+    // calls `GET /v1/billing/notifications/inbox/unread-count` on every authenticated page, so an
+    // undeclared route here 404s on every page and the spec that asserts "no unmatched traffic" fails
+    // for the whole console rather than for the page under test. All three billing-inbox reads are
+    // declared, with the shapes `billing-notifications-api.ts` parses.
+    {
+      method: 'GET',
+      path: `/${API_VERSION}/billing/notifications/inbox/unread-count`,
+      handler: () => ok({ tenantId: E2E_TENANT_ID, userId: E2E_USER.id, unreadCount: 0 }),
+    },
+    {
+      method: 'GET',
+      path: `/${API_VERSION}/billing/notifications/inbox`,
+      handler: () => ok({ tenantId: E2E_TENANT_ID, userId: E2E_USER.id, data: [], page: 1, limit: 20 }),
+    },
+    {
+      method: 'GET',
+      path: `/${API_VERSION}/billing/notifications/preferences`,
+      handler: () => ok({ tenantId: E2E_TENANT_ID, userId: E2E_USER.id, data: [] }),
     },
 
     // ---- trading state the pages compose their banners from ---------------------------------

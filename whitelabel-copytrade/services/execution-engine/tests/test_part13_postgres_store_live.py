@@ -36,11 +36,19 @@ from app.store_sql import (
     PostgresOrderStore,
 )
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("EXECUTION_TEST_POSTGRES_DSN") is None,
-    reason="EXECUTION_TEST_POSTGRES_DSN not set; real-Postgres suite skipped "
-    "(the scripted suite still pins statement shapes and store semantics)",
-)
+# Two marks, for the same reason the trading core's live suite carries two.
+#
+# `requires_postgres` keeps this module out of the default run at *collection* time
+# (pyproject.toml deselects it), because a test that is collected and then skipped is
+# a test with an alibi: it appears in every report as work that did not happen, and
+# the release's skip gate refuses it. A real-Postgres proof is not part of an offline
+# unit run; deselecting says so, a skip pretends otherwise.
+#
+# There is no `skipif`. An operator who deliberately runs
+# `pytest -m requires_postgres` without a DSN has asked for this proof, so the module
+# fails on the first read of `EXECUTION_TEST_POSTGRES_DSN` (a KeyError that names the
+# variable) rather than reporting a skip the release's gate would have to tolerate.
+pytestmark = [pytest.mark.requires_postgres]
 
 ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = (

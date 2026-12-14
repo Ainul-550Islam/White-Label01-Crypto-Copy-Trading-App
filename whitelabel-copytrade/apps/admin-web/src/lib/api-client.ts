@@ -12,6 +12,10 @@ import { ApiError } from '@wlct/utils/api-error';
 const PROXY_PREFIX = '/api/proxy';
 
 function readCsrfCookie(): string {
+  // Guarded like the customer web client's copy: this module is imported by server-rendered modules too,
+  // and now that the CSRF check runs before the 401 branch it is reached on render, where `document` does
+  // not exist. Absent document means absent cookie, which means "no session to refresh".
+  if (typeof document === 'undefined') return '';
   const match = document.cookie.match(/(?:^|;\s*)wlct_csrf=([^;]+)/);
   return match?.[1] ? decodeURIComponent(match[1]) : '';
 }
@@ -58,12 +62,17 @@ async function request<T>(path: string, options: ClientFetchOptions, retry: bool
     signal,
   });
 
-  if (response.status === 401 && retry) {
-    // One silent refresh attempt, then give up and let the caller redirect.
+  // One silent refresh attempt, then give up and let the caller redirect - but only when this browser
+  // believes it has a session. The CSRF cookie is the non-httpOnly witness that one was established, and
+  // without it (every page before sign-in, including the login page's own probe) the retry can only fail:
+  // the refresh route rejects a mismatched CSRF header. The customer web client learned this the hard
+  // way - its pre-sign-in retry used to race the login response and delete the cookies it had just set.
+  const csrfToken = readCsrfCookie();
+  if (response.status === 401 && retry && csrfToken !== '') {
     const refreshed = await fetch('/api/auth/refresh', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'x-csrf-token': readCsrfCookie() },
+      headers: { 'x-csrf-token': csrfToken },
     });
 
     if (refreshed.ok) {

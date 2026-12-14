@@ -11,7 +11,10 @@ export class SetLeaderFeePolicyDto {
   idempotencyKey!: string;
 
   @IsString()
-  @Matches(/^(USD|EUR|GBP|JPY|CAD|AUD|BTC|ETH|USDT|USDC)$/)
+  // Derived from SUPPORTED_FEE_CURRENCIES rather than restated: the array and the pattern were two
+  // copies of one list, and a currency added to only one of them would validate and then fail later,
+  // or be rejected as "unsupported" after being advertised.
+  @Matches(new RegExp(`^(${SUPPORTED_FEE_CURRENCIES.join('|')})$`))
   currency!: (typeof SUPPORTED_FEE_CURRENCIES)[number];
 
   @IsInt()

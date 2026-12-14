@@ -6,6 +6,11 @@ import { OutboxService } from '../../../infrastructure/outbox/outbox.service';
 import type { InvoiceRecord, InvoiceFilter, CreateInvoiceInput, UpdateInvoiceInput, InvoiceStatus } from './invoice.types';
 import { AppException } from '../../../common/errors/app.exception';
 import { ErrorCode } from '@wlct/shared-types';
+import { Prisma } from '@prisma/client';
+import type { Invoice } from '@prisma/client';
+import { jsonInput } from '../../../infrastructure/prisma/json-input';
+import { BillingInterval } from '@wlct/shared-types';
+import { PaymentProvider } from '../payments/payment.types';
 
 /**
  * Invoice columns hold the amounts, status, dates and the JSON documents
@@ -31,6 +36,34 @@ export interface InvoiceRecordExtras {
 
 function invoiceObject(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : {};
+}
+
+/**
+ * P2002 is Prisma's unique-constraint code. Reading it off an `unknown` needs one property check, not an
+ * `any` cast: this keeps the catch clause typed and states what is being looked at.
+ */
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002';
+}
+
+/**
+ * `invoices.provider` is a VarChar column but the record types it as the payment-provider enum, and it is
+ * nullable. An unset or unrecognised value reads as null instead of being asserted into the enum.
+ */
+function toPaymentProvider(value: string | null): PaymentProvider | null {
+  if (!value) return null;
+  const known = Object.values(PaymentProvider) as string[];
+  return known.includes(value) ? (value as PaymentProvider) : null;
+}
+
+/**
+ * The billing interval is stored in the metadata JSON, so it comes back as a string. An unknown value is
+ * not an interval: it reads as null rather than being asserted into the union.
+ */
+function toBillingInterval(value: string | null): BillingInterval | null {
+  if (value === null) return null;
+  const known = Object.values(BillingInterval) as string[];
+  return known.includes(value) ? (value as BillingInterval) : null;
 }
 
 function invoiceIso(value: Date | string | null | undefined): string | null {
@@ -99,7 +132,7 @@ export class InvoiceRepository {
         throw new Error('Transactional outbox is unavailable; refusing invoice creation without its invoice.created event');
       }
       const invoice = await this.prisma.withTenantRls(input.tenantId, async (tx) => {
-        const created = await (tx as any).invoice.create({
+        const created = await tx.invoice.create({
           data: {
           id: this.generateId(),
           invoiceNumber: await this.generateInvoiceNumber(input.tenantId),
@@ -119,9 +152,9 @@ export class InvoiceRepository {
           provider: input.provider || null,
           planId: input.planId || null,
           idempotencyKey: input.idempotencyKey,
-          customer: (input.customer ?? {}) as any,
-          taxSummary: (input.taxSummary ?? []) as any,
-          metadata: buildInvoiceMetadata(null, (input.metadata as any) ?? {}, {
+          customer: jsonInput(input.customer ?? {}),
+          taxSummary: jsonInput(input.taxSummary ?? []),
+          metadata: jsonInput(buildInvoiceMetadata(null, input.metadata ?? {}, {
             customerId: input.customerId || null,
             billingPeriodStart: invoiceIso(input.billingPeriod?.start),
             billingPeriodEnd: invoiceIso(input.billingPeriod?.end),
@@ -132,8 +165,8 @@ export class InvoiceRepository {
             planCode: input.planCode || null,
             planName: input.planName || null,
             paymentReference: input.paymentReference ?? null,
-          }) as any,
-          lines: input.lines.map((line) => ({
+          })),
+          lines: jsonInput(input.lines.map((line) => ({
             id: this.generateId(),
             type: line.type,
             description: line.description,
@@ -148,9 +181,9 @@ export class InvoiceRepository {
             metadata: line.metadata || null,
             planId: line.planId || null,
             subscriptionId: line.subscriptionId || null,
-            billingPeriodStart: invoiceIso(line.billingPeriodStart as any),
-            billingPeriodEnd: invoiceIso(line.billingPeriodEnd as any),
-          })) as any,
+            billingPeriodStart: invoiceIso(line.billingPeriodStart),
+            billingPeriodEnd: invoiceIso(line.billingPeriodEnd),
+          }))),
           },
         });
         if (!created) {
@@ -176,7 +209,7 @@ export class InvoiceRepository {
 
       return this.mapToInvoiceRecord(invoice);
     } catch (error) {
-      if ((error as any).code === 'P2002') {
+      if (isUniqueViolation(error)) {
         // Unique constraint violation - try to find existing
         const existing = await this.findByIdempotencyKey(input.idempotencyKey, input.tenantId);
         if (existing) return existing;
@@ -191,9 +224,11 @@ export class InvoiceRepository {
   }
 
   async findById(id: string, tenantId?: string): Promise<InvoiceRecord | null> {
-    const where: any = { id };
+    const where: Prisma.InvoiceWhereInput = { id };
     if (tenantId) where.tenantId = tenantId;
-    const invoice = await (this.prisma as any).invoice?.findUnique({
+    // findFirst, not findUnique: once a tenantId is added the filter is no longer unique, and Prisma
+    // rejects a non-unique findUnique where clause at runtime.
+    const invoice = await this.prisma.invoice?.findFirst({
       where,
     });
     if (invoice) {
@@ -203,7 +238,7 @@ export class InvoiceRepository {
     }
     // Fallback to findFirst for tenant isolation
     if (tenantId) {
-      const invoiceFirst = await (this.prisma as any).invoice?.findFirst({
+      const invoiceFirst = await this.prisma.invoice?.findFirst({
         where: { id, tenantId },
         });
       if (invoiceFirst) return this.mapToInvoiceRecord(invoiceFirst);
@@ -212,7 +247,7 @@ export class InvoiceRepository {
   }
 
   async findByInvoiceNumber(invoiceNumber: string): Promise<InvoiceRecord | null> {
-    const invoice = await (this.prisma as any).invoice?.findFirst({
+    const invoice = await this.prisma.invoice?.findFirst({
       where: { invoiceNumber },
     });
     if (invoice) return this.mapToInvoiceRecord(invoice);
@@ -220,7 +255,7 @@ export class InvoiceRepository {
   }
 
   async findByPaymentId(paymentId: string): Promise<InvoiceRecord | null> {
-    const invoice = await (this.prisma as any).invoice?.findFirst({
+    const invoice = await this.prisma.invoice?.findFirst({
       where: { paymentId },
       orderBy: { createdAt: 'desc' },
     });
@@ -229,7 +264,7 @@ export class InvoiceRepository {
   }
 
   async findByIdempotencyKey(idempotencyKey: string, tenantId?: string): Promise<InvoiceRecord | null> {
-    const invoice = await (this.prisma as any).invoice?.findFirst({
+    const invoice = await this.prisma.invoice?.findFirst({
       where: { idempotencyKey, tenantId },
       orderBy: { createdAt: 'desc' },
     });
@@ -238,9 +273,9 @@ export class InvoiceRepository {
   }
 
   async list(filter: InvoiceFilter): Promise<InvoiceRecord[]> {
-    const where: any = {};
+    const where: Prisma.InvoiceWhereInput = {};
     if (filter.tenantId) where.tenantId = filter.tenantId;
-    const jsonFilters: any[] = [];
+    const jsonFilters: Prisma.InvoiceWhereInput[] = [];
     if (filter.customerId) jsonFilters.push({ metadata: { path: [INVOICE_RECORD_METADATA_KEY, 'customerId'], equals: filter.customerId } });
     if (filter.subscriptionId) where.subscriptionId = filter.subscriptionId;
     if (filter.paymentId) where.paymentId = filter.paymentId;
@@ -254,37 +289,36 @@ export class InvoiceRepository {
     if (jsonFilters.length > 0) where.AND = jsonFilters;
 
     if (filter.fromDate || filter.toDate) {
-      where.issuedAt = {};
-      if (filter.fromDate) where.issuedAt.gte = filter.fromDate;
-      if (filter.toDate) where.issuedAt.lte = filter.toDate;
+      // One assignment: a typed filter cannot be populated field by field after the fact.
+      where.issuedAt = { ...(filter.fromDate ? { gte: filter.fromDate } : {}), ...(filter.toDate ? { lte: filter.toDate } : {}) };
     }
 
-    const invoices = await (this.prisma as any).invoice?.findMany({
+    const invoices = await this.prisma.invoice?.findMany({
       where,
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
 
     if (invoices) {
-      return invoices.map((inv: any) => this.mapToInvoiceRecord(inv));
+      return invoices.map((inv) => this.mapToInvoiceRecord(inv));
     }
     return [];
   }
 
   async update(id: string, input: UpdateInvoiceInput): Promise<InvoiceRecord> {
     try {
-      const owner = await (this.prisma as any).invoice?.findUnique({
+      const owner = await this.prisma.invoice?.findUnique({
         where: { id },
         select: { tenantId: true },
       });
       if (!owner?.tenantId) throw new AppException({ code: ErrorCode.NOT_FOUND, message: 'Invoice not found' });
 
       return await this.prisma.withTenantRls(owner.tenantId, async (tx) => {
-        const invoiceStore = tx as any;
+        const invoiceStore = tx;
         const existing = await invoiceStore.invoice.findFirst({ where: { id, tenantId: owner.tenantId } });
         if (!existing) throw new AppException({ code: ErrorCode.NOT_FOUND, message: 'Invoice not found' });
 
-        const updateData: any = {};
+        const updateData: Prisma.InvoiceUpdateInput = {};
         if (input.status) updateData.status = input.status;
         if (input.dueDate !== undefined) updateData.dueDate = input.dueDate;
         if (input.amountPaid !== undefined) updateData.amountPaid = input.amountPaid;
@@ -294,7 +328,7 @@ export class InvoiceRepository {
         if (input.amountCredited) extras.amountCredited = input.amountCredited;
         if (input.providerInvoiceId) extras.providerInvoiceId = input.providerInvoiceId;
         if (Object.keys(extras).length > 0 || input.metadata) {
-          updateData.metadata = buildInvoiceMetadata(existing.metadata, (input.metadata as any) ?? null, extras);
+          updateData.metadata = jsonInput(buildInvoiceMetadata(existing.metadata, input.metadata ?? null, extras));
         }
         if (input.finalizedAt !== undefined) updateData.finalizedAt = input.finalizedAt;
         if (input.paidAt !== undefined) updateData.paidAt = input.paidAt;
@@ -334,12 +368,13 @@ export class InvoiceRepository {
   }
 
   async updateStatus(id: string, status: InvoiceStatus): Promise<InvoiceRecord> {
-    const updateData: any = { status };
+    // The domain input, not the Prisma payload: update() owns the column mapping.
+    const updateData: UpdateInvoiceInput = { status };
     const now = new Date();
 
-    if (status === 'FINALIZED' as any) updateData.finalizedAt = now;
-    if (status === 'PAID' as any) updateData.paidAt = now;
-    if (status === 'VOID' as any) updateData.voidedAt = now;
+    if (status === 'FINALIZED') updateData.finalizedAt = now;
+    if (status === 'PAID') updateData.paidAt = now;
+    if (status === 'VOID') updateData.voidedAt = now;
 
     return this.update(id, updateData);
   }
@@ -348,7 +383,7 @@ export class InvoiceRepository {
     return this.list({ tenantId });
   }
 
-  private calculateTotalsFromLines(lines: any[], currency: string): { subtotal: string; discountTotal: string; taxTotal: string; total: string } {
+  private calculateTotalsFromLines(lines: CreateInvoiceInput['lines'], currency: string): { subtotal: string; discountTotal: string; taxTotal: string; total: string } {
     let subtotalMinor = 0;
     let discountMinor = 0;
     let taxMinor = 0;
@@ -403,7 +438,7 @@ export class InvoiceRepository {
     };
   }
 
-  private async generateInvoiceNumber(tenantId: string): Promise<string> {
+  private async generateInvoiceNumber(_tenantId: string): Promise<string> {
     // Delegate to invoice-number service in production, here generate simple unique
     const prefix = 'INV';
     const timestamp = Date.now().toString().slice(-8);
@@ -411,8 +446,9 @@ export class InvoiceRepository {
     return `${prefix}-${timestamp}-${random}`;
   }
 
-  private mapToInvoiceRecord(prismaInvoice: any): InvoiceRecord {
-    const metadata = invoiceObject(prismaInvoice.metadata);
+  private mapToInvoiceRecord(prismaInvoice: Invoice): InvoiceRecord {
+    // Copied, not mutated: stripping the extras bag from the column object would edit the row.
+    const metadata = { ...invoiceObject(prismaInvoice.metadata) };
     const extras = invoiceObject(metadata[INVOICE_RECORD_METADATA_KEY]);
     delete metadata[INVOICE_RECORD_METADATA_KEY];
     const text = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
@@ -421,7 +457,7 @@ export class InvoiceRepository {
       id: prismaInvoice.id,
       invoiceNumber: prismaInvoice.invoiceNumber,
       tenantId: prismaInvoice.tenantId,
-      customerId: text(extras.customerId) as any,
+      customerId: text(extras.customerId),
       subscriptionId: prismaInvoice.subscriptionId || null,
       paymentId: prismaInvoice.paymentId || null,
       currency: prismaInvoice.currency,
@@ -430,7 +466,7 @@ export class InvoiceRepository {
       dueDate: prismaInvoice.dueDate || null,
       billingPeriodStart: date(extras.billingPeriodStart),
       billingPeriodEnd: date(extras.billingPeriodEnd),
-      billingInterval: text(extras.billingInterval) as any,
+      billingInterval: toBillingInterval(text(extras.billingInterval)),
       subtotal: prismaInvoice.subtotal,
       discountTotal: text(extras.discountTotal) ?? '0',
       taxTotal: prismaInvoice.taxTotal,
@@ -439,12 +475,12 @@ export class InvoiceRepository {
       amountDue: prismaInvoice.amountDue,
       amountRefunded: prismaInvoice.amountRefunded,
       amountCredited: text(extras.amountCredited) ?? '0',
-      provider: prismaInvoice.provider || null,
+      provider: toPaymentProvider(prismaInvoice.provider),
       providerInvoiceId: text(extras.providerInvoiceId),
       planId: prismaInvoice.planId || null,
       planCode: text(extras.planCode),
       planName: text(extras.planName),
-      idempotencyKey: prismaInvoice.idempotencyKey,
+      idempotencyKey: prismaInvoice.idempotencyKey ?? '',
       metadata: prismaInvoice.metadata ? metadata : null,
       finalizedAt: prismaInvoice.finalizedAt || null,
       paidAt: prismaInvoice.paidAt || null,

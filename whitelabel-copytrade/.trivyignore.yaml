@@ -1,0 +1,79 @@
+# Reviewed Trivy allowlist. Consumed by the `images` job in .github/workflows/infra.yml, which runs
+#   trivy fs --scanners vuln,misconfig,secret --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1
+# over the whole project tree. Without this file that job fails on the two files below, and the failure is
+# not a secret: they hold the *inputs* of the redaction oracle, and a redaction assertion that does not
+# contain the thing it asserts about asserts nothing.
+#
+# Every entry names a rule id and the exact path it applies to. There is no blanket rule id and no
+# path-less entry: a new token-shaped literal anywhere else in the tree still fails the job. Each entry
+# carries an `expired_at`, so this is a review that has to happen again rather than a permanent silence.
+# (The repository's gitleaks policy, .gitleaks.toml, allowlists the same two files for the same reason;
+# the two scanners are kept in step deliberately - one reviewed policy, two engines.)
+#
+# What is NOT here, and why: libs/trading-core/scripts/gen_observability_fixtures.py and
+# services/low-latency-gateway/src/tracing.rs both used to trip this scan. They were fixed instead of
+# allowlisted - the PEM header in the Rust test is built with `concat!` and the Stripe sample in the
+# generator is assembled from fragments - so the tree holds no key-shaped literal outside the oracle
+# data itself.
+secrets:
+  - id: stripe-secret-token
+    paths:
+      - docs/fixtures/observability_fixtures.json
+    statement: >-
+      Cross-language redaction oracle: a redaction case lists the Stripe-shaped sample it forbids on the
+      same line pair as the input that carries it, so both the Python and the TypeScript suites have to
+      remove that exact value. It is not a credential - it matches no account, and it is the assertion
+      itself, not evidence of one. (The value is deliberately not repeated in this file: Trivy scans the
+      allowlist too, and quoting it here would just move the finding.)
+    expired_at: 2027-11-26
+
+  - id: private-key
+    paths:
+      - docs/fixtures/observability_fixtures.json
+    statement: >-
+      Same file, same reason: the oracle's key-material case carries a PEM header so the redactor's
+      REDACTED_KEY_MATERIAL branch can be exercised from both languages.
+    expired_at: 2027-11-26
+
+# Terraform posture findings from the same fs scan. Two of the six it raised were fixed in
+# infra/production/terraform/main.tf (drop_invalid_header_fields on the ALB; the ALB security group's egress
+# narrowed to var.vpc_cidr). What is left is accepted risk with a reason, not an unexamined result:
+#
+#   * AVD-AWS-0053 - the load balancer is meant to be reachable from the internet. This is a public trading
+#     API; an internal-only ALB would make the product unreachable. What protects it is the listener policy,
+#     WAF and the security groups, not the absence of a public endpoint.
+#   * aws-vpc-no-public-egress-sgr on aws_security_group.ecs - the application tasks call venue and provider
+#     APIs over the internet from private subnets (through the NAT gateway), so unrestricted egress from that
+#     group is the service's function. Narrowing it would be a list of third-party CIDRs that changes without
+#     notice; the ALB group, which has no such need, was narrowed instead.
+#   * AVD-AWS-0132 - both buckets use SSE-KMS with the AWS-managed key. A customer-managed key needs a key,
+#     its rotation policy, its key policy and the task role's kms:Decrypt grant to ship together; that is an
+#     infrastructure change with cost and operational consequences, so it belongs to a batch that is allowed
+#     to change infrastructure behaviour, not to a gate-closing pass.
+misconfigurations:
+  - id: AVD-AWS-0053
+    paths:
+      - infra/production/terraform/main.tf
+    statement: >-
+      Internet-facing application load balancer by design: this is the public entry point of the trading
+      platform. Reachability is governed by the listener, WAF and security-group rules, not by making the
+      balancer internal-only.
+    expired_at: 2027-11-26
+
+  - id: aws-vpc-no-public-egress-sgr
+    paths:
+      - infra/production/terraform/main.tf
+    statement: >-
+      Applies to aws_security_group.ecs only. The tasks reach venue and provider APIs over the internet from
+      private subnets via the NAT gateway, which this rule is what allows. The ALB group's identical rule was
+      removed rather than accepted, because that group only forwards to in-VPC targets.
+    expired_at: 2027-11-26
+
+  - id: AVD-AWS-0132
+    paths:
+      - infra/production/terraform/main.tf
+    statement: >-
+      Both buckets are encrypted with SSE-KMS using the AWS-managed key. Moving to a customer-managed key is
+      an infrastructure change (key, rotation, key policy, kms:Decrypt on the task role) with cost and
+      operational consequences, and is out of scope for a batch that may not change infrastructure behaviour.
+    expired_at: 2027-11-26

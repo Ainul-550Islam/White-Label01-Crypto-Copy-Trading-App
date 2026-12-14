@@ -124,8 +124,25 @@ async function main(): Promise<void> {
   process.stdout.write(`${checkOnly ? 'OpenAPI and Postman artifacts are current' : 'Exported OpenAPI and Postman artifacts'} without database or cache connections.\n`);
 }
 
-main().catch((error: unknown) => {
-  const message = error instanceof Error ? error.stack ?? error.message : String(error);
-  process.stderr.write(`${message}\n`);
-  process.exitCode = 1;
-});
+// The verdict is printed before this returns, so teardown noise must not overwrite it.
+//
+// NestFactory.create() instantiates every provider, and some of them construct a Redis client in their
+// constructor; the environment above points Redis at a port nothing listens on *by design*, so that client's
+// `connect` fails after the export has already finished. ioredis emits `error` on a client nobody awaits, Node
+// turns that into an uncaught exception, and the process exits 1 - after printing "artifacts are current".
+// Measured before this change: three runs of `node scripts/check-openapi-drift.mjs` gave rc 0, 1, 1 with the same
+// (correct) verdict every time, so a CI check that should be deterministic failed two times out of three.
+//
+// Leaving the event loop instead of waiting for it makes the result depend on the verdict alone: the write is
+// queued synchronously and the exit happens on the next turn of the loop, which is before the socket error is
+// delivered from the poll phase.
+main()
+  .then(() => {
+    process.exitCode = 0;
+    setImmediate(() => process.exit(0));
+  })
+  .catch((error: unknown) => {
+    const message = error instanceof Error ? error.stack ?? error.message : String(error);
+    process.stderr.write(`${message}\n`);
+    process.exit(1);
+  });

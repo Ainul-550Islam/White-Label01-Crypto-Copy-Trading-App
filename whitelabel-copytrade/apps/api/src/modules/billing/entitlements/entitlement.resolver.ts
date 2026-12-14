@@ -35,7 +35,7 @@ export class EntitlementResolver {
       const entitlement = await this.service.getEntitlement(id);
       // Another tenant's entitlement is reported exactly like a missing one.
       return entitlement.tenantId === context.tenantId ? entitlement : null;
-    } catch (error) {
+    } catch {
       return null;
     }
   }
@@ -205,7 +205,7 @@ export class EntitlementResolver {
         amount
       );
       return true;
-    } catch (error) {
+    } catch {
       return false;
     }
   }
@@ -224,7 +224,7 @@ export class EntitlementResolver {
         limitKey
       );
       return true;
-    } catch (error) {
+    } catch {
       return false;
     }
   }
@@ -234,7 +234,7 @@ export class EntitlementResolver {
    */
   async isActive(
     entitlement: Entitlement,
-    context: { userId: string; tenantId: string }
+    _context: { userId: string; tenantId: string }
   ): Promise<boolean> {
     return this.policy.isEntitlementActive(entitlement);
   }
@@ -245,7 +245,7 @@ export class EntitlementResolver {
   async featureAccess(
     entitlement: Entitlement,
     featureKey: string,
-    context: { userId: string; tenantId: string }
+    _context: { userId: string; tenantId: string }
   ): Promise<FeatureAccess> {
     return this.policy.checkFeatureAccess(entitlement, featureKey);
   }
@@ -255,7 +255,7 @@ export class EntitlementResolver {
    */
   async activeFeatures(
     entitlement: Entitlement,
-    context: { userId: string; tenantId: string }
+    _context: { userId: string; tenantId: string }
   ): Promise<EntitlementFeature[]> {
     return this.policy.getActiveFeatures(entitlement);
   }
@@ -266,7 +266,7 @@ export class EntitlementResolver {
   async limitsNearThreshold(
     entitlement: Entitlement,
     thresholdPercentage: number,
-    context: { userId: string; tenantId: string }
+    _context: { userId: string; tenantId: string }
   ): Promise<EntitlementLimit[]> {
     return this.policy.getLimitsNearThreshold(entitlement, thresholdPercentage);
   }

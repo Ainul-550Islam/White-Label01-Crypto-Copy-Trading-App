@@ -98,7 +98,7 @@ class _VenueStatusCard extends StatelessWidget {
               Text('${l10n.venueStatusSince}: ${_formatDate(status.since!)}'),
             if (!status.verified) Text(l10n.venueStatusUnverified),
             if (status.isOverridden)
-              Text('${l10n.venueStatusOperatorSet}${status.override?.reason.isNotEmpty ?? false ? ' — ${status.override!.reason}' : ''}'),
+              Text('${l10n.venueStatusOperatorSet}${status.statusOverride?.reason.isNotEmpty ?? false ? ' — ${status.statusOverride!.reason}' : ''}'),
             if (status.checkedAt != null)
               Text('${l10n.venueStatusChecked}: ${_formatDate(status.checkedAt!)}'),
           ],

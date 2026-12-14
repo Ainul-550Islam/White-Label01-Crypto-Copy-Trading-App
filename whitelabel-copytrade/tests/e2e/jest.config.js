@@ -8,7 +8,11 @@ const webSource = path.join(repositoryRoot, 'apps', 'web', 'src');
 module.exports = {
   rootDir: repositoryRoot,
   roots: ['<rootDir>/tests/e2e'],
-  testMatch: ['<rootDir>/tests/e2e/**/*.spec.ts'],
+  // Only the four cross-app suites at the top of tests/e2e belong to this config. `**` also reached
+  // `browser/` and `fullstack/` - Playwright specs, which jest cannot run (they import `@playwright/test`
+  // and call `test.describe` at module scope; jest reported 8 suites failing to load) - and `smoke/`,
+  // which has its own config and its own script (`npm run test:smoke`). One star, four suites.
+  testMatch: ['<rootDir>/tests/e2e/*.spec.ts'],
   testEnvironment: 'node',
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   transform: {

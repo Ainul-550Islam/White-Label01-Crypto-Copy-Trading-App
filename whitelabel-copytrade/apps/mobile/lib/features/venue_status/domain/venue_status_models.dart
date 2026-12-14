@@ -79,7 +79,7 @@ class VenueStatus extends Equatable {
     this.messageCode,
     this.message,
     this.source,
-    this.override,
+    this.statusOverride,
     this.checkedAt,
   });
 
@@ -94,7 +94,7 @@ class VenueStatus extends Equatable {
       messageCode: JsonRead.str(json, 'messageCode'),
       message: JsonRead.str(json, 'message'),
       source: JsonRead.str(json, 'source'),
-      override: rawOverride is Map ? VenueStatusOverride.fromJson(JsonRead.map(rawOverride)) : null,
+      statusOverride: rawOverride is Map ? VenueStatusOverride.fromJson(JsonRead.map(rawOverride)) : null,
       checkedAt: JsonRead.date(json, 'checkedAt'),
     );
   }
@@ -122,7 +122,12 @@ class VenueStatus extends Equatable {
   final String? source;
 
   /// The override in force, or null when the venue's own signal decides.
-  final VenueStatusOverride? override;
+  ///
+  /// Named `statusOverride` and not `override` on purpose: a member called `override` shadows
+  /// `dart:core`'s `override` constant inside this class, so every `@override` below it fails to resolve.
+  /// `flutter analyze` reported exactly that ("Undefined name 'override' used as an annotation") and the
+  /// client did not compile until the member was renamed. The wire field is still called `override`.
+  final VenueStatusOverride? statusOverride;
 
   /// When the platform last checked.
   final DateTime? checkedAt;
@@ -131,8 +136,8 @@ class VenueStatus extends Equatable {
   bool get blocksTrading => VenueStates.blocksTrading(state);
 
   /// A human set this state and it has not been revoked or expired.
-  bool get isOverridden => override != null;
+  bool get isOverridden => statusOverride != null;
 
   @override
-  List<Object?> get props => <Object?>[venue, state, verified, reason, since, messageCode, message, source, override, checkedAt];
+  List<Object?> get props => <Object?>[venue, state, verified, reason, since, messageCode, message, source, statusOverride, checkedAt];
 }

@@ -36,6 +36,25 @@ anybody's secret, while the tenant-bearing rows stay app-filtered by the
 tenant-scoped factory; the exclusion is stated in every artefact and the
 coverage JSON rather than being an omission.
 
+MANDATORY tables (the third class) are the ones named by
+`apps/api/src/infrastructure/prisma/fixtures/batch02_mandatory_rls.json`: tables
+that already carry their own, table-specific tenant policy under a canonical
+name, because a later part needed a rule the generic one cannot express (a GUC
+variation, a narrower command set, a definer path). For those tables:
+
+  * no generic `tenant_isolation` policy is emitted (the canonical one is the
+    policy - two equivalent policies on one table is pure overhead, and it makes
+    "does this table have its mandatory policy?" unanswerable by inspection);
+  * `enable.sql` still ENABLEs and FORCEs them - they must be protected; and
+  * `disable.sql` does NOT touch them. This is the whole point of the class: a
+    mechanical rollback of the Part 11 sweep must never be able to strip
+    protection that was added deliberately somewhere else. The rollback path for
+    a mandatory table is a reviewed migration, not a generated file.
+
+Before this class existed the two conventions collided silently: eight mandatory
+tables ended up with a duplicate policy, and `disable.sql` would have disarmed
+every one of them.
+
 Run: `python3 scripts/gen_part11_rls.py [--stamp YYYYMMDDHHMMSS]` from the
 repository root. The stamp exists so CI/re-runs target one migration folder.
 """
@@ -55,6 +74,13 @@ RLS_DIR = ROOT / "apps" / "api" / "prisma" / "rls"
 
 FUNCTION_NAME = "wlct_current_tenant_id"
 POLICY_NAME = "tenant_isolation"
+
+# The mandatory-policy manifest, owned by the API specs that assert it against a live catalog
+# (customer-settings-rls-db.spec.ts). Read, never written: the generator has to agree with the
+# convention instead of inventing a second copy of it.
+MANDATORY_MANIFEST = (
+    ROOT / "apps" / "api" / "src" / "infrastructure" / "prisma" / "fixtures" / "batch02_mandatory_rls.json"
+)
 
 
 def parse_tenant_tables() -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
@@ -79,6 +105,18 @@ def parse_tenant_tables() -> tuple[list[tuple[str, str]], list[tuple[str, str]]]
         elif re.search(r"^\s*tenantId\s+String\?\s+@", body, re.M):
             excluded.append((table, name))
     return sorted(covered), sorted(excluded)
+
+
+def parse_mandatory() -> dict[str, str]:
+    """table -> canonical policy name, for the tables that carry their own policy."""
+    if not MANDATORY_MANIFEST.is_file():
+        raise SystemExit(
+            f"mandatory manifest missing at {MANDATORY_MANIFEST} - the generator refuses to guess "
+            "which tables own their policy"
+        )
+    manifest = json.loads(MANDATORY_MANIFEST.read_text(encoding="utf-8"))
+    entries = list(manifest.get("modeled", [])) + list(manifest.get("sqlOnly", []))
+    return {entry["table"]: entry["policy"] for entry in entries}
 
 
 def header(what: str, stamp: str) -> str:
@@ -121,9 +159,15 @@ def build_migration(
     excluded: list[tuple[str, str]],
     stamp: str,
     already_covered_tables: set[str] | None = None,
+    mandatory: dict[str, str] | None = None,
 ) -> str:
     already_covered_tables = already_covered_tables or set()
-    new_covered = [(table, model) for table, model in covered if table not in already_covered_tables]
+    mandatory = mandatory or {}
+    new_covered = [
+        (table, model)
+        for table, model in covered
+        if table not in already_covered_tables and table not in mandatory
+    ]
     lines = [header("migration: functions + policies (NOT enabling)", stamp)]
     lines.append(f"""
 -- The single source of the request's tenant, read from the transaction-local
@@ -161,6 +205,17 @@ CREATE POLICY {POLICY_NAME} ON "{table}"
 -- a strict policy here would hide the NULL-tenant platform rows that are
 -- nobody's cross-tenant secret. The exclusion is a decision, listed in
 -- rls_coverage.json and pinned by rls-coverage.spec.ts - never an oversight.
+"""
+    )
+    lines.append("\n-- Covered by their own mandatory policy instead of `tenant_isolation` (batch-02 manifest):\n")
+    for table, model in covered:
+        if table in mandatory:
+            lines.append(f"--   {table:<34s} ({model}) -> {mandatory[table]}")
+    lines.append(
+        """-- Adding the generic policy to these tables as well would leave every one of them
+-- with two equivalent policies, which is how "does this table have its mandatory
+-- policy?" stopped being answerable by inspection. Their canonical policy is installed
+-- by the migration that owns the rule, and customer-settings-rls-db.spec.ts asserts it.
 """
     )
     return "\n".join(lines).replace("\n\n\n", "\n\n").rstrip() + "\n"
@@ -211,16 +266,33 @@ def build_enable(covered: list[tuple[str, str]], excluded: list[tuple[str, str]]
 """
 
 
-def build_disable(covered: list[tuple[str, str]], stamp: str) -> str:
+def build_disable(covered: list[tuple[str, str]], stamp: str, mandatory: dict[str, str] | None = None) -> str:
+    mandatory = mandatory or {}
     tables = "\n".join(
         f'ALTER TABLE "{t}" NO FORCE ROW LEVEL SECURITY;\n'
         f'ALTER TABLE "{t}" DISABLE ROW LEVEL SECURITY;'
         for t, _ in covered
+        if t not in mandatory
     )
-    return f"""{header("disable: the exact inverse of enable.sql", stamp)}
+    withheld = "\n".join(
+        f"--   {t:<34s} ({m}) -> {mandatory[t]}"
+        for t, m in covered
+        if t in mandatory
+    )
+    return f"""{header("disable: the rollback of the Part 11 sweep - and NOT of mandatory protection", stamp)}
 -- Policies and the GUC function remain defined (inert while RLS is off), so
 -- this file is one-way reversible by re-running enable.sql once the
 -- checklist passes again.
+--
+-- DELIBERATELY NOT THE EXACT INVERSE OF enable.sql. The tables below keep their
+-- row-level security when this file runs. They are the batch-02 mandatory tables: their
+-- policies were added because a rollback of the Part 11 sweep must not be able to strip
+-- protection that was added deliberately (customer settings, credentials, withdrawal
+-- destinations, push devices, recovery tokens). Un-protecting one of them is a reviewed
+-- migration with its own reasoning, never a generated rollback.
+--
+-- Withheld here ({len(mandatory)}):
+{withheld}
 {tables}
 """
 
@@ -280,8 +352,22 @@ def main() -> int:
     args = parser.parse_args()
 
     covered, excluded = parse_tenant_tables()
+    mandatory = parse_mandatory()
     if len(covered) < 20:
         raise SystemExit(f"schema parse produced only {len(covered)} covered tables - refusing")
+    # The manifest also names SQL-only tables - ones the RLS work adds by hand and schema.prisma
+    # therefore does not model (`account_order_size_limits`, `customer_deposit_address_issuances`,
+    # ...). They cannot be "covered" by a schema-derived generator, so they are informational here:
+    # their policies live in the migrations that own them, and dropping one of their names from this
+    # generator's view is not a loss of protection.
+    covered_tables = {table for table, _ in covered}
+    sql_only_mandatory = sorted(set(mandatory) - covered_tables)
+    mandatory = {table: policy for table, policy in mandatory.items() if table in covered_tables}
+    if not mandatory:
+        raise SystemExit(
+            "the mandatory manifest shares no table with the schema-derived covered set - the "
+            "generator would silently reserve nothing"
+        )
 
     previously_covered = prior_policy_tables(args.stamp)
     policy_delta = [(table, model) for table, model in covered if table not in previously_covered]
@@ -295,18 +381,34 @@ def main() -> int:
     # counts agree by construction; the check makes a future refactor that
     # reintroduces a second list fail here instead of in a release.
     enable_sql = build_enable(covered, excluded, args.stamp)
-    disable_sql = build_disable(covered, args.stamp)
+    disable_sql = build_disable(covered, args.stamp, mandatory)
     enable_tables = set(re.findall(r'ALTER TABLE "([^"]+)" ENABLE ROW LEVEL SECURITY;', enable_sql))
     disable_tables = set(re.findall(r'ALTER TABLE "([^"]+)" DISABLE ROW LEVEL SECURITY;', disable_sql))
     forced_tables = set(re.findall(r'ALTER TABLE "([^"]+)" FORCE ROW LEVEL SECURITY;', enable_sql))
     unforced_tables = set(re.findall(r'ALTER TABLE "([^"]+)" NO FORCE ROW LEVEL SECURITY;', disable_sql))
-    if not (enable_tables == disable_tables == forced_tables == unforced_tables):
+    # The pair is exact for every table EXCEPT the mandatory ones, which enable.sql arms and
+    # disable.sql deliberately leaves alone. That exception is now the invariant, so it is checked
+    # as precisely as the old equality was: the two sets must differ by exactly the manifest.
+    withheld = set(mandatory) & enable_tables
+    if not (disable_tables == unforced_tables):
         raise SystemExit(
-            "enable.sql and disable.sql are not an exact pair: "
-            f"enable={len(enable_tables)} force={len(forced_tables)} "
+            "disable.sql is not internally consistent: "
             f"disable={len(disable_tables)} no-force={len(unforced_tables)}; "
-            f"only in enable={sorted(enable_tables - disable_tables)[:5]} "
-            f"only in disable={sorted(disable_tables - enable_tables)[:5]}"
+            f"only in disable={sorted(disable_tables - unforced_tables)[:5]} "
+            f"only in no-force={sorted(unforced_tables - disable_tables)[:5]}"
+        )
+    if enable_tables != forced_tables:
+        raise SystemExit(
+            "enable.sql does not ENABLE and FORCE the same tables: "
+            f"only enabled={sorted(enable_tables - forced_tables)[:5]} "
+            f"only forced={sorted(forced_tables - enable_tables)[:5]}"
+        )
+    if disable_tables | withheld != enable_tables or disable_tables & withheld:
+        raise SystemExit(
+            "enable.sql / disable.sql differ by something other than the mandatory manifest: "
+            f"only in enable={sorted(enable_tables - (disable_tables | withheld))[:5]} "
+            f"only in disable={sorted(disable_tables - enable_tables)[:5]} "
+            f"withheld={len(withheld)} of {len(mandatory)} manifest entries"
         )
     if len(enable_tables) != len(covered):
         raise SystemExit(
@@ -316,7 +418,7 @@ def main() -> int:
     mig_dir = MIGRATIONS / f"{args.stamp}_rls_policy_gap_close"
     mig_dir.mkdir(parents=True, exist_ok=True)
     (mig_dir / "migration.sql").write_text(
-        build_migration(covered, excluded, args.stamp, previously_covered),
+        build_migration(covered, excluded, args.stamp, previously_covered, mandatory),
         encoding="utf-8",
     )
     RLS_DIR.mkdir(parents=True, exist_ok=True)
@@ -331,6 +433,11 @@ def main() -> int:
                 "policyName": POLICY_NAME,
                 "functionName": FUNCTION_NAME,
                 "covered": [{"table": t, "model": m} for t, m in covered],
+                # A subset of `covered` whose policy is table-specific and mandatory: armed by
+                # enable.sql, never disarmed by disable.sql, and not given the generic policy.
+                "mandatory": [
+                    {"table": t, "model": m, "policy": mandatory[t]} for t, m in covered if t in mandatory
+                ],
                 "excluded": [{"table": t, "model": m} for t, m in excluded],
             },
             indent=2,
@@ -338,8 +445,8 @@ def main() -> int:
         + "\n",
         encoding="utf-8",
     )
-    print(f"covered: {len(covered)} tables, excluded: {len(excluded)}")
-    print(f"enable/disable pair verified: {len(enable_tables)} tables each")
+    print(f"covered: {len(covered)} tables, excluded: {len(excluded)}, mandatory: {len(withheld)}")
+    print(f"enable: {len(enable_tables)} tables (ENABLE + FORCE); disable: {len(disable_tables)} tables; withheld for mandatory protection: {len(withheld)}")
     print(f"additive migration policies: {len(policy_delta)} new tables")
     print(f"wrote {mig_dir}/migration.sql, {RLS_DIR}/{{enable,disable,grant}}.sql, rls_coverage.json")
     return 0

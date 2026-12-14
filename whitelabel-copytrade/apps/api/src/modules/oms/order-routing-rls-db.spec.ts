@@ -44,7 +44,7 @@ const adminUrl = process.env.BATCH02_TEST_DATABASE_URL, rlsUrl = process.env.BAT
     await admin.position.create({ data: { tenantId: tenant, accountId: account, symbolId, venue: 'PAPER', symbol: 'BTC-USDT',
       quantity: '0.4', side: 'LONG', markPrice: '20', containsSimulatedFills: true } });
     const lifecycle = new OrderLifecycleService(db, { append: async () => undefined } as never);
-    service = new OrderRoutingService(db, {} as never, lifecycle, risk as never, { route: async () => ({ venue: 'PAPER' }) } as never,
+    service = new OrderRoutingService(db, {} as never, lifecycle, risk as never, { route: async () => ({ selectedVenue: 'PAPER' }) } as never,
       {} as never, {} as never, queue as never);
   });
   afterAll(async () => {

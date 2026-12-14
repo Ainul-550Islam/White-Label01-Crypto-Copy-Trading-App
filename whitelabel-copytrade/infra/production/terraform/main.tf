@@ -349,11 +349,14 @@ resource "aws_security_group" "alb" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
+  # Forwarding only, and only to tasks in this VPC: the internet-facing side of this load balancer is its
+  # ingress, never its egress.
   egress {
+    description = "To application targets in the VPC"
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = [var.vpc_cidr]
   }
 
   tags = merge(var.tags, { Name = "${var.project_name}-${var.environment}-alb-sg" })
@@ -761,7 +764,12 @@ resource "aws_lb" "main" {
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
   subnets            = aws_subnet.public[*].id
-  tags               = var.tags
+
+  # Requests carrying invalid HTTP headers are dropped at the edge instead of being forwarded to the API,
+  # which is where the request-smuggling surface would otherwise land.
+  drop_invalid_header_fields = true
+
+  tags = var.tags
 }
 
 resource "aws_lb_target_group" "api" {

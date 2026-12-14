@@ -1,9 +1,19 @@
 import { failClosedMoneyOperation } from '../../../common/money-path-failure';
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../infrastructure/prisma/prisma.service';
-import type { Prisma } from '@prisma/client';
-import { FeeAccrual, FeeAccrualStatus, SettlementState, PayoutState, FeeType, FeeSourceType, RateBasis } from './fee.types';
+import type { FeeAccrual as FeeAccrualRow, Prisma } from '@prisma/client';
+import {
+  FeeAccrual,
+  FeeAccrualStatus,
+  SettlementState,
+  PayoutState,
+  FeeType,
+  FeeSourceType,
+  RateBasis,
+  FeePolicySnapshot,
+} from './fee.types';
 import { randomUUID } from 'crypto';
+import { jsonInput, jsonObject } from '../../../infrastructure/prisma/json-input';
 
 /** Accrual fields without a FeeAccrual column, stored in `metadata` under this key. */
 export const FEE_ACCRUAL_METADATA_KEY = '_fee';
@@ -15,6 +25,87 @@ export interface FeeAccrualExtras {
   ledgerTransactionId?: string | null;
   policySnapshot?: unknown;
   calculationTimestamp?: string | null;
+}
+
+/** Prisma error code for a caught driver error (`P2002`, `P2021`, ...). */
+function errorCodeOf(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : null;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** True when the driver says the row broke a unique constraint (idempotency key or source). */
+function isUniqueViolation(error: unknown): boolean {
+  return errorCodeOf(error) === 'P2002' || messageOf(error).includes('Unique constraint');
+}
+
+/** True when the table is missing, i.e. migrations were not applied to this database. */
+function isMissingTable(error: unknown): boolean {
+  return errorCodeOf(error) === 'P2021' || messageOf(error).includes('does not exist');
+}
+
+/**
+ * A stored VarChar enum column -> its domain enum member. The fee tables keep
+ * these as VarChar, so an unknown value means the row was written by software
+ * this build does not know: refuse it rather than translate a fee state into a
+ * neighbouring one (a wrong settlement state moves money).
+ */
+function enumValue<T extends string>(members: Record<string, T>, stored: string, fallback: T | null, label: string): T {
+  const known = Object.values(members) as string[];
+  if (known.includes(stored)) return stored as T;
+  if (fallback !== null) return fallback;
+  throw new Error(`Unknown ${label} stored on fee_accruals: ${stored}`);
+}
+
+const POLICY_SOURCES = ['plan', 'tenant_override', 'global_policy'] as const;
+
+/**
+ * Reads the stored policy snapshot. The snapshot is the evidence for how a fee
+ * was computed, so an incomplete one is refused instead of being completed with
+ * defaults: a 0 bps platform rate would misstate every fee read back from it.
+ */
+function toPolicySnapshot(value: unknown): FeePolicySnapshot {
+  const raw = jsonObject(value);
+  const tenantId = raw.tenantId;
+  const planId = raw.planId;
+  const planCode = raw.planCode;
+  const platformFeeBps = raw.platformFeeBps;
+  const performanceFeeBps = raw.performanceFeeBps;
+  const currency = raw.currency;
+  const effectiveAt = raw.effectiveAt;
+  const source = raw.source;
+  const complete =
+    typeof tenantId === 'string' &&
+    (planId === null || typeof planId === 'string') &&
+    (planCode === null || typeof planCode === 'string') &&
+    typeof platformFeeBps === 'number' &&
+    typeof performanceFeeBps === 'number' &&
+    typeof currency === 'string' &&
+    typeof effectiveAt === 'string' &&
+    typeof source === 'string' &&
+    (POLICY_SOURCES as readonly string[]).includes(source);
+  if (!complete) {
+    throw new Error('fee accrual carries an incomplete policy snapshot; refusing to read it as a fee policy');
+  }
+  return {
+    tenantId: tenantId as string,
+    planId: planId as string | null,
+    planCode: planCode as string | null,
+    platformFeeBps: platformFeeBps as number,
+    performanceFeeBps: performanceFeeBps as number,
+    currency: currency as string,
+    effectiveAt: effectiveAt as string,
+    source: source as FeePolicySnapshot['source'],
+    minimumFee: typeof raw.minimumFee === 'string' ? raw.minimumFee : null,
+    maximumCap: typeof raw.maximumCap === 'string' ? raw.maximumCap : null,
+    metadata:
+      raw.metadata && typeof raw.metadata === 'object' && !Array.isArray(raw.metadata)
+        ? (raw.metadata as Record<string, unknown>)
+        : undefined,
+  };
 }
 
 /** Metadata JSON for a write: caller metadata (replacing the stored one when given) plus merged accrual fields. */
@@ -59,14 +150,14 @@ export class FeeAccrualRepository {
     payoutId?: string | null;
     ledgerTransactionId?: string | null;
     idempotencyKey: string;
-    policySnapshot: any;
+    policySnapshot: FeePolicySnapshot;
     calculationTimestamp: string;
     metadata?: Record<string, unknown> | null;
     safeMetadata?: Record<string, unknown> | null;
   }, tx?: Prisma.TransactionClient): Promise<FeeAccrual> {
-    const client = (tx ?? this.prisma) as any;
     // Idempotency checks use the same transaction as the insert when supplied.
-    const existingByIdempotencyRow = await client.feeAccrual?.findFirst({
+    const client: Prisma.TransactionClient | PrismaService = tx ?? this.prisma;
+    const existingByIdempotencyRow = await client.feeAccrual.findFirst({
       where: { idempotencyKey: data.idempotencyKey, tenantId: data.tenantId },
     });
     const existingByIdempotency = existingByIdempotencyRow ? this.mapToDomain(existingByIdempotencyRow) : null;
@@ -75,7 +166,7 @@ export class FeeAccrualRepository {
       return existingByIdempotency;
     }
 
-    const existingBySourceRow = await client.feeAccrual?.findFirst({
+    const existingBySourceRow = await client.feeAccrual.findFirst({
       where: {
         tenantId: data.tenantId,
         feeSourceType: data.sourceType,
@@ -125,7 +216,7 @@ export class FeeAccrualRepository {
       // FeeAccrual columns only (feeSourceType, sourceAmount, rateBps,
       // rateReference); the rest of the accrual lives in metadata._fee. The
       // previous column names made Prisma reject every accrual.
-      const created = await client.feeAccrual?.create({
+      const created = await client.feeAccrual.create({
         data: {
           id: accrual.id,
           tenantId: accrual.tenantId,
@@ -142,15 +233,17 @@ export class FeeAccrualRepository {
           settlementId: accrual.settlementId,
           settlementTimestamp: null,
           idempotencyKey: accrual.idempotencyKey,
-          metadata: buildFeeAccrualMetadata(null, (accrual.metadata as any) ?? {}, {
-            netAmount: accrual.netAmount,
-            payoutState: accrual.payoutState,
-            payoutId: accrual.payoutId,
-            ledgerTransactionId: accrual.ledgerTransactionId,
-            policySnapshot: accrual.policySnapshot,
-            calculationTimestamp: new Date(accrual.calculationTimestamp).toISOString(),
-          }) as any,
-          safeMetadata: (accrual.safeMetadata ?? {}) as any,
+          metadata: jsonInput(
+            buildFeeAccrualMetadata(null, accrual.metadata ?? {}, {
+              netAmount: accrual.netAmount,
+              payoutState: accrual.payoutState,
+              payoutId: accrual.payoutId,
+              ledgerTransactionId: accrual.ledgerTransactionId,
+              policySnapshot: accrual.policySnapshot,
+              calculationTimestamp: new Date(accrual.calculationTimestamp).toISOString(),
+            }),
+          ),
+          safeMetadata: jsonInput(accrual.safeMetadata ?? {}),
           createdAt: new Date(accrual.createdAt),
         },
       });
@@ -161,14 +254,14 @@ export class FeeAccrualRepository {
       if (tx) {
         throw new Error('fee accrual was not persisted; refusing to append its outbox event');
       }
-    } catch (error: any) {
+    } catch (error) {
       // A PostgreSQL transaction is aborted after a unique-constraint error;
       // let the caller retry instead of querying through a broken transaction.
-      if ((error.code === 'P2002' || error.message?.includes('Unique constraint')) && tx) {
+      if (isUniqueViolation(error) && tx) {
         throw error;
       }
       // Handle duplicate key (idempotency) for non-transactional callers.
-      if (error.code === 'P2002' || error.message?.includes('Unique constraint')) {
+      if (isUniqueViolation(error)) {
         this.logger.warn(`Duplicate accrual detected, returning existing: ${data.idempotencyKey}`);
         const existing = await this.findByIdempotencyKey(data.idempotencyKey, data.tenantId);
         if (existing) return existing;
@@ -176,23 +269,20 @@ export class FeeAccrualRepository {
         if (bySource) return bySource;
       }
 
-      if (error.code === 'P2021' || error.message?.includes('does not exist')) {
+      if (isMissingTable(error)) {
         if (tx) throw new Error('fee accrual table is unavailable inside the caller transaction');
         // Table doesn't exist - fallback to audit log storage but return domain object
-        this.logger.warn(`feeAccrual table not found, using fallback storage: ${error.message}`);
+        this.logger.warn(`feeAccrual table not found, using fallback storage: ${messageOf(error)}`);
         // Try to store in audit log as fallback for auditability
         try {
-          await (this.prisma as any).auditLog?.create({
+          await this.prisma.auditLog?.create({
             data: {
               id: randomUUID(),
               tenantId: data.tenantId,
               action: 'FEE_ACCRUED',
               resourceType: 'FeeAccrual',
               resourceId: id,
-              metadata: {
-                ...accrual,
-                fallback: true,
-              },
+              metadata: jsonInput({ ...accrual, fallback: true }),
               createdAt: new Date(),
             },
           });
@@ -200,7 +290,7 @@ export class FeeAccrualRepository {
         return accrual;
       }
 
-      this.logger.error(`Failed to create fee accrual: ${error.message}`, error.stack);
+      this.logger.error(`Failed to create fee accrual: ${messageOf(error)}`, error instanceof Error ? error.stack : undefined);
       throw error;
     }
 
@@ -210,7 +300,7 @@ export class FeeAccrualRepository {
 
   async findById(id: string, tenantId?: string): Promise<FeeAccrual | null> {
     try {
-      const result = await (this.prisma as any).feeAccrual?.findFirst({
+      const result = await this.prisma.feeAccrual.findFirst({
         where: {
           id,
           ...(tenantId ? { tenantId } : {}),
@@ -218,8 +308,8 @@ export class FeeAccrualRepository {
       });
       if (!result) return null;
       return this.mapToDomain(result);
-    } catch (error: any) {
-      if (error.code === 'P2021' || error.message?.includes('does not exist')) {
+    } catch (error) {
+      if (isMissingTable(error)) {
         return null;
       }
       throw error;
@@ -227,7 +317,7 @@ export class FeeAccrualRepository {
   }
 
   async findByIdempotencyKey(idempotencyKey: string, tenantId: string): Promise<FeeAccrual | null> {
-    const result = await (this.prisma as any).feeAccrual?.findFirst({
+    const result = await this.prisma.feeAccrual.findFirst({
       where: { idempotencyKey, tenantId },
     });
     if (!result) return null;
@@ -235,7 +325,7 @@ export class FeeAccrualRepository {
   }
 
   async findBySource(tenantId: string, sourceType: FeeSourceType, sourceId: string, feeType?: FeeType): Promise<FeeAccrual | null> {
-    const result = await (this.prisma as any).feeAccrual?.findFirst({
+    const result = await this.prisma.feeAccrual.findFirst({
       where: {
         tenantId,
         feeSourceType: sourceType,
@@ -262,31 +352,31 @@ export class FeeAccrualRepository {
       offset?: number;
     },
   ): Promise<FeeAccrual[]> {
-    const where: any = { tenantId };
+    const where: Prisma.FeeAccrualWhereInput = { tenantId };
     if (filter?.feeType) where.feeType = filter.feeType;
     if (filter?.sourceType) where.feeSourceType = filter.sourceType;
     if (filter?.status) where.status = filter.status;
     if (filter?.settlementState) where.settlementState = filter.settlementState;
     if (filter?.currency) where.currency = filter.currency;
     if (filter?.fromDate || filter?.toDate) {
-      where.createdAt = {};
-      if (filter.fromDate) where.createdAt.gte = filter.fromDate;
-      if (filter.toDate) where.createdAt.lte = filter.toDate;
+      where.createdAt = {
+        ...(filter.fromDate ? { gte: filter.fromDate } : {}),
+        ...(filter.toDate ? { lte: filter.toDate } : {}),
+      };
     }
 
-    const results = await (this.prisma as any).feeAccrual?.findMany({
+    const results = await this.prisma.feeAccrual.findMany({
       where,
       orderBy: { createdAt: 'desc' },
       take: filter?.limit || 100,
       skip: filter?.offset || 0,
     });
 
-    if (!results) return [];
-    return results.map((r: any) => this.mapToDomain(r));
+    return results.map((row) => this.mapToDomain(row));
   }
 
   async listEligibleForSettlement(tenantId: string, currency?: string, feeType?: FeeType, limit?: number): Promise<FeeAccrual[]> {
-    const where: any = {
+    const where: Prisma.FeeAccrualWhereInput = {
       tenantId,
       status: FeeAccrualStatus.ACCRUED,
       settlementState: { in: [SettlementState.DRAFT, SettlementState.CALCULATED] },
@@ -294,14 +384,13 @@ export class FeeAccrualRepository {
     if (currency) where.currency = currency;
     if (feeType) where.feeType = feeType;
 
-    const results = await (this.prisma as any).feeAccrual?.findMany({
+    const results = await this.prisma.feeAccrual.findMany({
       where,
       orderBy: { createdAt: 'asc' },
       take: limit || 100,
     });
 
-    if (!results) return [];
-    return results.map((r: any) => this.mapToDomain(r));
+    return results.map((row) => this.mapToDomain(row));
   }
 
   async updateStatus(
@@ -317,10 +406,10 @@ export class FeeAccrualRepository {
     },
   ): Promise<FeeAccrual | null> {
     try {
-      const existing = await (this.prisma as any).feeAccrual?.findFirst({ where: { id } });
+      const existing = await this.prisma.feeAccrual.findFirst({ where: { id } });
       if (!existing) return null;
 
-      const data: any = {};
+      const data: Prisma.FeeAccrualUpdateInput = {};
       if (updates.status) data.status = updates.status;
       if (updates.settlementState) data.settlementState = updates.settlementState;
       if (updates.settlementId !== undefined) data.settlementId = updates.settlementId;
@@ -328,20 +417,21 @@ export class FeeAccrualRepository {
       if (updates.payoutState !== undefined) extras.payoutState = updates.payoutState;
       if (updates.payoutId !== undefined) extras.payoutId = updates.payoutId;
       if (updates.ledgerTransactionId !== undefined) extras.ledgerTransactionId = updates.ledgerTransactionId;
-      if (Object.keys(extras).length > 0) data.metadata = buildFeeAccrualMetadata(existing.metadata, null, extras);
+      if (Object.keys(extras).length > 0) {
+        data.metadata = jsonInput(buildFeeAccrualMetadata(existing.metadata, null, extras));
+      }
       if (updates.settlementTimestamp !== undefined) {
         data.settlementTimestamp = updates.settlementTimestamp ? new Date(updates.settlementTimestamp) : null;
       }
 
-      const updated = await (this.prisma as any).feeAccrual?.update({
+      const updated = await this.prisma.feeAccrual.update({
         where: { id },
         data,
       });
 
-      if (!updated) return null;
       return this.mapToDomain(updated);
-    } catch (error: any) {
-      if (error.code === 'P2021' || error.message?.includes('does not exist')) {
+    } catch (error) {
+      if (isMissingTable(error)) {
         return null;
       }
       throw error;
@@ -362,7 +452,7 @@ export class FeeAccrualRepository {
 
     let totalMinor = 0;
     let currency = filter?.currency || 'USD';
-    const { parseToMinorUnits, formatFromMinorUnits, getMinorUnitForCurrency } = await import('../finance/money.types');
+    const { parseToMinorUnits, formatFromMinorUnits } = await import('../finance/money.types');
 
     for (const accrual of accruals) {
       if (!currency) currency = accrual.currency;
@@ -379,40 +469,53 @@ export class FeeAccrualRepository {
     };
   }
 
-  private mapToDomain(raw: any): FeeAccrual {
-    const metadata: Record<string, any> = raw.metadata && typeof raw.metadata === 'object' ? { ...raw.metadata } : {};
-    const record: Record<string, any> = metadata[FEE_ACCRUAL_METADATA_KEY] && typeof metadata[FEE_ACCRUAL_METADATA_KEY] === 'object' ? metadata[FEE_ACCRUAL_METADATA_KEY] : {};
+  /**
+   * Row -> domain accrual. Columns carry the fee facts; the accrual fields the
+   * model has no column for live in `metadata._fee`. VarChar enum columns are
+   * narrowed through `enumValue`, so a value this build does not know fails here
+   * instead of becoming a neighbouring fee or settlement state.
+   */
+  private mapToDomain(raw: FeeAccrualRow): FeeAccrual {
+    // Copy before stripping `_fee`: jsonObject returns the column object itself, and a read must
+    // never modify the row it was handed (the caller may hand the same object back to a write).
+    const metadata = { ...jsonObject(raw.metadata) };
+    const record = jsonObject(metadata[FEE_ACCRUAL_METADATA_KEY]);
     delete metadata[FEE_ACCRUAL_METADATA_KEY];
+    const safeMetadata = jsonObject(raw.safeMetadata);
+    const asText = (value: unknown): string | null =>
+      typeof value === 'string' ? value : typeof value === 'number' ? String(value) : null;
+    const calculationTimestamp = asText(record.calculationTimestamp);
+    const payoutState = asText(record.payoutState);
     return {
       id: raw.id,
       tenantId: raw.tenantId,
-      sourceType: raw.feeSourceType as FeeSourceType,
+      sourceType: enumValue(FeeSourceType, raw.feeSourceType, null, 'fee source type'),
       sourceId: raw.sourceId,
-      feeType: raw.feeType as FeeType,
-      feeRateBps: raw.rateBps,
-      rateBasis: raw.rateReference as RateBasis,
+      feeType: enumValue(FeeType, raw.feeType, null, 'fee type'),
+      // rate_bps is nullable in the schema while the amount is authoritative; an
+      // unset rate reads as 0 bps rather than blocking reads of the accrual.
+      feeRateBps: raw.rateBps ?? 0,
+      rateBasis: enumValue(RateBasis, raw.rateReference ?? '', RateBasis.BPS, 'rate basis'),
       grossAmount: raw.sourceAmount?.toString() || '0',
       feeAmount: raw.feeAmount?.toString() || '0',
-      netAmount: record.netAmount?.toString() || '0',
+      netAmount: asText(record.netAmount) ?? '0',
       currency: raw.currency,
-      status: raw.status as FeeAccrualStatus,
-      settlementState: raw.settlementState as SettlementState,
-      payoutState: (record.payoutState as PayoutState) || null,
+      status: enumValue(FeeAccrualStatus, raw.status, null, 'fee accrual status'),
+      settlementState: enumValue(SettlementState, raw.settlementState, null, 'settlement state'),
+      payoutState: payoutState === null ? null : enumValue(PayoutState, payoutState, null, 'payout state'),
       settlementId: raw.settlementId || null,
-      payoutId: record.payoutId || null,
-      ledgerTransactionId: record.ledgerTransactionId || null,
+      payoutId: asText(record.payoutId),
+      ledgerTransactionId: asText(record.ledgerTransactionId),
       idempotencyKey: raw.idempotencyKey,
-      policySnapshot: record.policySnapshot,
-      calculationTimestamp: record.calculationTimestamp
-        ? new Date(record.calculationTimestamp).toISOString()
-        : raw.createdAt
-          ? new Date(raw.createdAt).toISOString()
-          : new Date().toISOString(),
-      settlementTimestamp: raw.settlementTimestamp ? new Date(raw.settlementTimestamp).toISOString() : null,
-      createdAt: raw.createdAt ? new Date(raw.createdAt).toISOString() : new Date().toISOString(),
-      updatedAt: raw.updatedAt ? new Date(raw.updatedAt).toISOString() : new Date().toISOString(),
+      policySnapshot: toPolicySnapshot(record.policySnapshot),
+      calculationTimestamp: calculationTimestamp === null
+        ? raw.createdAt.toISOString()
+        : new Date(calculationTimestamp).toISOString(),
+      settlementTimestamp: raw.settlementTimestamp ? raw.settlementTimestamp.toISOString() : null,
+      createdAt: raw.createdAt.toISOString(),
+      updatedAt: raw.updatedAt.toISOString(),
       metadata: raw.metadata ? metadata : null,
-      safeMetadata: raw.safeMetadata && Object.keys(raw.safeMetadata).length > 0 ? raw.safeMetadata : null,
+      safeMetadata: Object.keys(safeMetadata).length > 0 ? safeMetadata : null,
     };
   }
 

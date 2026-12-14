@@ -191,11 +191,43 @@ def rel_path(path: Path) -> str:
 
 
 def all_tree_paths() -> list[str]:
-    return [
+    corpus = [
         rel_path(path)
         for path in REPO.rglob("*")
         if path.is_file() and not (SKIP_DIRS & set(path.parts))
     ]
+    corpus.extend(checkout_root_paths())
+    return corpus
+
+
+def checkout_root_paths() -> list[str]:
+    """Files that live at the checkout root, one level above the project directory.
+
+    `.github/workflows/` is the directory GitHub reads, and it is at the *repository* root, not inside
+    `whitelabel-copytrade/`. Until Batch 07 there were stale copies of those workflows inside the project,
+    which is what satisfied this checker: the honest reference pointed at a directory the checker never
+    looked in, and a dead duplicate made it pass. Deleting the duplicates (Batch 07 §5z.21) made the six
+    references below fail - correctly, because the checker's corpus was the wrong shape, not because the
+    references were wrong.
+
+    Only `.github/` and the checkout root's own files are added: walking the whole checkout would pull in
+    `node_modules` and everything else that is not part of the reviewable tree.
+    """
+    if CHECKOUT_ROOT == REPO:
+        return []
+    found: list[str] = []
+    for name in (".github",):
+        directory = CHECKOUT_ROOT / name
+        if directory.is_dir():
+            found.extend(
+                path.relative_to(CHECKOUT_ROOT).as_posix()
+                for path in sorted(directory.rglob("*"))
+                if path.is_file()
+            )
+    for path in sorted(CHECKOUT_ROOT.iterdir()):
+        if path.is_file():
+            found.append(path.name)
+    return found
 
 
 def scanned_files() -> list[Path]:
@@ -223,6 +255,32 @@ def is_handover_generator(rel: str) -> bool:
     return bool(re.match(r"scripts/gen_part\d+_handover\.py$", rel))
 
 
+def deleted_paths() -> frozenset[str]:
+    """Paths this repository has deliberately deleted, from the deletion ledger.
+
+    A checker or a document that *names* a deleted file is not stale: it is
+    explaining what was removed and why, which is the one thing a ledger exists to
+    let it do. Only paths that are actually in ``scripts/data/deleted-paths.json``
+    get that licence - an invented path still fails, which is the difference
+    between citing a record and guessing.
+    """
+    ledger = REPO / "scripts/data/deleted-paths.json"
+    if not ledger.exists():
+        return frozenset()
+    import json
+
+    try:
+        payload = json.loads(ledger.read_text(encoding="utf-8"))
+    except ValueError:
+        return frozenset()
+    entries = payload.get("paths") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        return frozenset()
+    return frozenset(
+        str(entry.get("path")) for entry in entries if isinstance(entry, dict) and entry.get("path")
+    )
+
+
 def resolves(
     token: str,
     corpus: list[str],
@@ -238,6 +296,8 @@ def resolves(
     file inside a directory and going stale when that directory grows.
     """
     trimmed = token.rstrip("/")
+    if trimmed in deleted_paths():
+        return True
     repo_root = REPO.resolve()
     checkout_root = CHECKOUT_ROOT.resolve()
     if source_path is not None and not Path(trimmed).is_absolute():
@@ -249,13 +309,13 @@ def resolves(
         else:
             if relative_candidate.exists():
                 return True
-    repo_candidate = (repo_root / trimmed).resolve()
-    try:
-        repo_candidate.relative_to(checkout_root)
-    except ValueError:
-        pass
-    else:
-        if repo_candidate.exists():
+    for root in (repo_root, checkout_root):
+        candidate_root = (root / trimmed).resolve()
+        try:
+            candidate_root.relative_to(checkout_root)
+        except ValueError:
+            continue
+        if candidate_root.exists():
             return True
     needle = "/" + trimmed
     return any(

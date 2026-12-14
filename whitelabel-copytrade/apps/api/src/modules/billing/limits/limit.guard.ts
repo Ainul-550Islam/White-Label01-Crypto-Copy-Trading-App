@@ -178,7 +178,7 @@ export class LimitGuard {
         nearLimits: limits.length > 0,
         limits: limits.map(l => l.limit.key),
       };
-    } catch (error) {
+    } catch {
       return {
         nearLimits: false,
         limits: [],

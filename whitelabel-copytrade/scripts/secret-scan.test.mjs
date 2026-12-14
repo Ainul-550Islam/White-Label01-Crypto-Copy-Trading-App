@@ -41,14 +41,26 @@ const SCRIPT = join(REPO_ROOT, "scripts", "secret-scan.mjs");
 const MONOREPO_ROOT = resolve(REPO_ROOT, "..");
 const scanner = findScanner();
 
-/** Minimal TOML reader for the shape this file uses: tables, string and array-of-string values. */
+/**
+ * Minimal TOML reader for the shape this file uses: tables, string and array-of-string values.
+ *
+ * Both spellings of the allowlist table are read, because the spellings and the binary are a pair and
+ * only one pair is valid at a time. gitleaks v8.24 moved the global allowlist from `[allowlist]` to
+ * `[[allowlists]]`, and the pinned scanner here is v8.21.2 (`.github/workflows/infra.yml`). The policy
+ * file was written in the newer spelling, which v8.21.2 parses and then ignores - so for as long as
+ * this suite skipped its end-to-end cases (no scanner installed), the discipline below was checking a
+ * file that suppressed nothing and the real scan reported every reviewed value. A parser that reads
+ * only one spelling cannot notice that mismatch; one that reads both lets the assertions run against
+ * whichever table is present.
+ */
 function parsePolicy(text) {
   const allowlists = [];
   let current = null;
   let inRegexes = false;
+  let pendingLiteral = null;
   for (const rawLine of text.split("\n")) {
     const line = rawLine.trim();
-    if (line === "[[allowlists]]") {
+    if (line === "[[allowlists]]" || line === "[allowlist]") {
       current = { regexes: [], paths: [], description: null };
       allowlists.push(current);
       inRegexes = false;
@@ -78,9 +90,25 @@ function parsePolicy(text) {
       continue;
     }
     if (inRegexes) {
+      // A reviewed value can be a multi-line string: the private-key rule captures from BEGIN to END,
+      // so its secret contains real newlines, and TOML's '''...''' may span lines for exactly that
+      // reason. A reader that stopped at the first physical line captured a truncated value and then
+      // reported it as malformed - a parser bug wearing a policy bug's clothes.
+      if (pendingLiteral !== null) {
+        pendingLiteral.push(rawLine);
+        const joined = pendingLiteral.join("\n");
+        const closed = /^([\s\S]*?)'''\s*,?\s*$/.exec(joined);
+        if (closed) {
+          current[inRegexes].push(closed[1]);
+          pendingLiteral = null;
+        }
+        continue;
+      }
       const literal = /^'''(.*)''',$/.exec(line);
       if (literal) current[inRegexes].push(literal[1]);
-      else {
+      else if (line.startsWith("'''")) {
+        pendingLiteral = [line.slice(3)];
+      } else {
         const quoted = /^("(?:\\.|[^"])*"),$/.exec(line);
         if (quoted) current[inRegexes].push(JSON.parse(quoted[1]));
       }

@@ -32,7 +32,7 @@ export class InvoiceNumberService {
     private readonly redis: RedisService,
   ) {}
 
-  async generateInvoiceNumber(tenantId: string, invoiceId?: string): Promise<string> {
+  async generateInvoiceNumber(tenantId: string, _invoiceId?: string): Promise<string> {
     // Use Redis atomic INCR for concurrency-safe sequential numbering
     try {
       const globalSequence = await this.getNextGlobalSequence();
@@ -40,7 +40,6 @@ export class InvoiceNumberService {
 
       const year = new Date().getFullYear();
       const paddedGlobal = globalSequence.toString().padStart(8, '0');
-      const paddedTenant = tenantSequence.toString().padStart(4, '0');
 
       // Format: INV-YYYY-GGGGGGGG-Tenant-TTTT-XXXX (XXXX is random for extra uniqueness)
       // But we want sequential and not expose internal IDs
@@ -71,7 +70,7 @@ export class InvoiceNumberService {
       const invoiceNumber = `${this.PREFIX}-${tenantShort}-${year}${month}-${paddedSeq}`;
 
       return this.ensureUniqueInvoiceNumber(invoiceNumber, tenantId);
-    } catch (error) {
+    } catch {
       return this.generateFallbackInvoiceNumber(tenantId);
     }
   }
@@ -85,7 +84,7 @@ export class InvoiceNumberService {
         await client.expire(this.COUNTER_KEY, 365 * 24 * 60 * 60);
       }
       return result;
-    } catch (error) {
+    } catch {
       // Fallback to DB sequence
       return this.getNextSequenceFromDb('global');
     }
@@ -126,14 +125,14 @@ export class InvoiceNumberService {
     }
   }
 
-  private async ensureUniqueInvoiceNumber(candidate: string, tenantId: string): Promise<string> {
+  private async ensureUniqueInvoiceNumber(candidate: string, _tenantId: string): Promise<string> {
     let invoiceNumber = candidate;
     let attempts = 0;
     const maxAttempts = 5;
 
     while (attempts < maxAttempts) {
       try {
-        const existing = await (this.prisma as any).invoice?.findFirst({
+        const existing = await this.prisma.invoice?.findFirst({
           where: { invoiceNumber },
         });
 

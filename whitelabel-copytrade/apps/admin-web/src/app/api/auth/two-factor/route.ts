@@ -2,19 +2,16 @@ import { randomUUID } from 'node:crypto';
 
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
-import { z } from 'zod';
 
 import { ApiError } from '@wlct/utils/api-error';
 import { serverFetch } from '@/lib/server-api';
 import { persistSession } from '@/lib/session';
+import { buildVerifyBody, twoFactorRequestSchema } from '@/lib/two-factor-verify';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const bodySchema = z.object({
-  code: z.string().min(6).max(32),
-  method: z.enum(['TOTP', 'RECOVERY_CODE']).default('TOTP'),
-});
+const bodySchema = twoFactorRequestSchema;
 
 interface SessionPayload {
   tokens: { accessToken: string; refreshToken: string; expiresIn: number; refreshExpiresIn: number };
@@ -64,12 +61,9 @@ export async function POST(request: Request): Promise<NextResponse> {
     const result = await serverFetch<SessionPayload>('/auth/two-factor/verify', {
       method: 'POST',
       authenticated: false,
-      body: {
-        challengeToken,
-        code: parsed.data.code,
-        method: parsed.data.method,
-        deviceId,
-      },
+      // `buildVerifyBody` sends `code` or `recoveryCode` and never `method`: the DTO forbids
+      // unknown properties, so forwarding the console's own vocabulary was a guaranteed 422.
+      body: buildVerifyBody(challengeToken, deviceId, parsed.data),
     });
 
     await persistSession(result.tokens, deviceId, randomUUID());

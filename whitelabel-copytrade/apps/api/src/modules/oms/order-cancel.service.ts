@@ -4,6 +4,34 @@ import { OrderLifecycleService } from './order-lifecycle.service';
 import { OrderIntentState, isTerminalState } from './oms.types';
 import { ExecutionOrdersService } from '../execution/execution-orders.service';
 import { RiskDecisionService } from '../risk-management/risk-decision.service';
+import { SecurityRiskLevel } from '@prisma/client';
+import type { OmsOrderIntent, Order } from '@prisma/client';
+
+/**
+ * The identity a cancellation reads, taken from whichever row exists.
+ *
+ * `let intent`, typed `any`, made `intent.state ?? intent.status` work across both tables, but it also hid the fact
+ * that the *canonical* row has no `state`: on that branch `confirmCancelled` compared `undefined`, so a
+ * FILLED order could be confirmed cancelled.
+ */
+interface CancellableIntent {
+  id: string;
+  state: string;
+  clientOrderId: string;
+}
+
+/** The message of an unknown throwable without assuming it is an `Error`. */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function cancellableIntentOfIntent(row: OmsOrderIntent): CancellableIntent {
+  return { id: row.id, state: row.state, clientOrderId: row.clientOrderId };
+}
+
+function cancellableIntentOfOrder(row: Order): CancellableIntent {
+  return { id: row.id, state: row.status, clientOrderId: row.clientOrderId };
+}
 
 /**
  * Order Cancel Service — coordinates cancellation through existing execution infrastructure
@@ -40,15 +68,10 @@ export class OrderCancelService {
   }) {
     const { tenantId, intentId, userId, reason, correlationId } = params;
 
-    let intent: any;
-    try {
-      intent = await (this.prisma as any).omsOrderIntent.findFirst({ where: { id: intentId, tenantId } });
-    } catch {
-      intent = await this.prisma.order.findFirst({ where: { id: intentId, tenantId } });
-    }
+    const intent = await this.loadCancellableIntent(tenantId, intentId);
     if (!intent) throw new BadRequestException(`Intent ${intentId} not found`);
 
-    const currentState = intent.state ?? intent.status;
+    const currentState = intent.state;
     if (isTerminalState(currentState)) {
       throw new BadRequestException(`Cannot cancel terminal order ${intentId} state ${currentState}`);
     }
@@ -66,7 +89,7 @@ export class OrderCancelService {
     // Risk/compliance/security checks if policy requires — for cancel, usually allowed as risk-reducing
     // But check if account is blocked for security
     const threat = await this.prisma.securityThreatSignal.findFirst({
-      where: { tenantId, resolved: false, riskLevel: { in: ['HIGH', 'CRITICAL'] as any } },
+      where: { tenantId, resolved: false, riskLevel: { in: [SecurityRiskLevel.HIGH, SecurityRiskLevel.CRITICAL] } },
       orderBy: { createdAt: 'desc' },
     });
     if (threat && threat.decision === 'DENY') {
@@ -116,15 +139,10 @@ export class OrderCancelService {
   }) {
     const { tenantId, intentId, exchangeOrderId, reason, timestampMicros, correlationId } = params;
 
-    let intent: any;
-    try {
-      intent = await (this.prisma as any).omsOrderIntent.findFirst({ where: { id: intentId, tenantId } });
-    } catch {
-      intent = await this.prisma.order.findFirst({ where: { id: intentId, tenantId } });
-    }
+    const intent = await this.loadCancellableIntent(tenantId, intentId);
     if (!intent) throw new BadRequestException(`Intent ${intentId} not found`);
 
-    const currentState = intent.state ?? intent.status;
+    const currentState = intent.state;
     if (currentState === OrderIntentState.CANCELLED) return intent;
     if (currentState === OrderIntentState.FILLED) throw new BadRequestException(`Cannot confirm CANCELLED for already FILLED order ${intentId}`);
 
@@ -140,5 +158,26 @@ export class OrderCancelService {
 
     this.logger.log(`Intent ${intentId} confirmed CANCELLED tenant ${tenantId}`);
     return intent;
+  }
+
+  /**
+   * Reads the row being cancelled from the OMS intent, or from the canonical order when the intent table
+   * is not deployed. Both branches are returned in the same shape, so `confirmCancelled` compares a real
+   * state instead of `undefined`.
+   */
+  private async loadCancellableIntent(tenantId: string, intentId: string): Promise<CancellableIntent | null> {
+    try {
+      const intentRow = await this.prisma.omsOrderIntent.findFirst({ where: { id: intentId, tenantId } });
+      if (intentRow) return cancellableIntentOfIntent(intentRow);
+    } catch (error) {
+      // The intent table is unavailable: the canonical order is the only remaining record. A catch that
+      // only fell through made a transient database failure indistinguishable from a missing row in the
+      // cancel path, so the degradation is logged before the fallback is tried.
+      this.logger.warn(
+        `OMS intent read failed tenant ${tenantId} intent ${intentId}; falling back to the canonical order: ${describeError(error)}`,
+      );
+    }
+    const orderRow = await this.prisma.order.findFirst({ where: { id: intentId, tenantId } });
+    return orderRow ? cancellableIntentOfOrder(orderRow) : null;
   }
 }

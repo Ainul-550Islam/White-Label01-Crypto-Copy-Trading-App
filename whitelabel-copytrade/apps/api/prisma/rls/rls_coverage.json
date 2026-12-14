@@ -1,12 +1,20 @@
 {
   "schema": "part11-rls-coverage-v1",
-  "stamp": "20270109000001",
+  "stamp": "20270114000000",
   "policyName": "tenant_isolation",
   "functionName": "wlct_current_tenant_id",
   "covered": [
     {
       "table": "account_balance_snapshots",
       "model": "AccountBalanceSnapshot"
+    },
+    {
+      "table": "account_order_size_limit_update_intents",
+      "model": "AccountOrderSizeLimitUpdateIntent"
+    },
+    {
+      "table": "account_order_size_limits",
+      "model": "AccountOrderSizeLimit"
     },
     {
       "table": "account_ownerships",
@@ -185,6 +193,14 @@
       "model": "CustodyWithdrawal"
     },
     {
+      "table": "customer_deposit_address_issuances",
+      "model": "CustomerDepositAddressIssuance"
+    },
+    {
+      "table": "customer_deposit_address_request_keys",
+      "model": "CustomerDepositAddressRequestKey"
+    },
+    {
       "table": "developer_access_tokens",
       "model": "DeveloperAccessToken"
     },
@@ -327,6 +343,10 @@
     {
       "table": "institutional_accounts",
       "model": "InstitutionalAccount"
+    },
+    {
+      "table": "institutional_risk_policy_update_intents",
+      "model": "InstitutionalRiskPolicyUpdateIntent"
     },
     {
       "table": "invoices",
@@ -785,6 +805,10 @@
       "model": "UsageMeter"
     },
     {
+      "table": "user_position_limit_update_intents",
+      "model": "UserPositionLimitUpdateIntent"
+    },
+    {
       "table": "user_position_limits",
       "model": "UserPositionLimit"
     },
@@ -823,6 +847,88 @@
     {
       "table": "withdrawal_requests",
       "model": "WithdrawalRequest"
+    }
+  ],
+  "mandatory": [
+    {
+      "table": "account_order_size_limit_update_intents",
+      "model": "AccountOrderSizeLimitUpdateIntent",
+      "policy": "account_order_size_limit_update_intents_tenant"
+    },
+    {
+      "table": "account_order_size_limits",
+      "model": "AccountOrderSizeLimit",
+      "policy": "account_order_size_limits_tenant"
+    },
+    {
+      "table": "account_recovery_tokens",
+      "model": "AccountRecoveryToken",
+      "policy": "account_recovery_token_tenant_isolation"
+    },
+    {
+      "table": "copy_budget_reduction_intents",
+      "model": "CopyBudgetReductionIntent",
+      "policy": "copy_budget_reduction_tenant_isolation"
+    },
+    {
+      "table": "copy_budgets",
+      "model": "CopyBudget",
+      "policy": "copy_budget_tenant_isolation"
+    },
+    {
+      "table": "customer_deposit_address_issuances",
+      "model": "CustomerDepositAddressIssuance",
+      "policy": "customer_deposit_issuance_tenant_isolation"
+    },
+    {
+      "table": "customer_deposit_address_request_keys",
+      "model": "CustomerDepositAddressRequestKey",
+      "policy": "customer_deposit_key_tenant_isolation"
+    },
+    {
+      "table": "developer_mutation_intents",
+      "model": "DeveloperMutationIntent",
+      "policy": "tenant_isolation"
+    },
+    {
+      "table": "governance_audit_export_intents",
+      "model": "GovernanceAuditExportIntent",
+      "policy": "governance_audit_export_intent_tenant_isolation"
+    },
+    {
+      "table": "institutional_risk_policy_update_intents",
+      "model": "InstitutionalRiskPolicyUpdateIntent",
+      "policy": "institutional_risk_policy_update_intents_tenant"
+    },
+    {
+      "table": "login_devices",
+      "model": "LoginDevice",
+      "policy": "login_device_tenant_isolation"
+    },
+    {
+      "table": "mobile_push_attempts",
+      "model": "MobilePushAttempt",
+      "policy": "mobile_push_attempt_tenant_isolation"
+    },
+    {
+      "table": "mobile_push_devices",
+      "model": "MobilePushDevice",
+      "policy": "mobile_push_device_tenant_isolation"
+    },
+    {
+      "table": "user_position_limit_update_intents",
+      "model": "UserPositionLimitUpdateIntent",
+      "policy": "user_position_limit_update_intents_tenant"
+    },
+    {
+      "table": "user_preferences",
+      "model": "UserPreferences",
+      "policy": "tenant_isolation"
+    },
+    {
+      "table": "withdrawal_destinations",
+      "model": "WithdrawalDestination",
+      "policy": "withdrawal_destination_tenant_isolation"
     }
   ],
   "excluded": [

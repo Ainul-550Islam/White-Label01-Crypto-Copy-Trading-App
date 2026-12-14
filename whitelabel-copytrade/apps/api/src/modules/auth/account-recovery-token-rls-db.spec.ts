@@ -4,13 +4,23 @@ import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 
 // Batch 03 (A5): DB-pinned RLS spec for `account_recovery_tokens`.
 //
-// The table was created by the account-recovery migration without the
-// additive Part 11 tenant_isolation policy - the coverage JSON had it under
-// "covered by pending sweep" while the database itself had none. The batch-03
-// reconcile migration 20261228000000_rls_coverage_reconcile stamps it. This
-// spec is what proves the reconcile engaged: ENABLE + FORCE + policy named
-// exactly `tenant_isolation`, and reads/writes scoped via withTenantRls()
-// against a concurrently-seeded second tenant.
+// The table was created by the account-recovery migration without any tenant
+// policy - the coverage JSON had it under "covered by pending sweep" while the
+// database itself had none. The batch-03 reconcile migration
+// 20261228000000_rls_coverage_reconcile stamped the additive Part 11 policy, and
+// 20270106000000_tenant_auth_device_rls later installed this table's own
+// `account_recovery_token_tenant_isolation`.
+//
+// This spec is what proves the protection is real: ENABLE + FORCE + exactly one
+// policy, under the canonical name the batch-02 mandatory manifest gives this
+// table, and reads/writes scoped via withTenantRls() against a concurrently
+// seeded second tenant.
+//
+// It used to pin the generic `tenant_isolation` name instead. Both policies
+// existed for a while - equivalent, FOR ALL, same fail-closed predicate - and the
+// duplicate is what made "does this table have its mandatory policy?"
+// unanswerable by inspection. The generator now withholds mandatory tables from
+// the generic sweep (scripts/gen_part11_rls.py), and the duplicate was dropped.
 
 const adminUrl = process.env.BATCH02_TEST_DATABASE_URL;
 const rlsUrl = process.env.BATCH02_TEST_RLS_DATABASE_URL;
@@ -86,20 +96,22 @@ describeDb('account_recovery_tokens RLS (batch-03 reconcile)', () => {
     await Promise.all([admin.$disconnect(), db.$disconnect()]);
   });
 
-  it('row-level flags and the tenant_isolation policy are present and forced', async () => {
+  it('row-level flags and the canonical mandatory policy are present, unique and forced', async () => {
     const rows = await admin.$queryRaw<
       Array<{
         relrowsecurity: boolean;
         relforcerowsecurity: boolean;
         policy_exists: boolean;
+        policy_count: bigint;
       }>
     >`
       SELECT c.relrowsecurity,
              c.relforcerowsecurity,
              EXISTS (
                SELECT 1 FROM pg_policies p
-               WHERE p.tablename = c.relname AND p.policyname = 'tenant_isolation'
-             ) AS policy_exists
+               WHERE p.tablename = c.relname AND p.policyname = 'account_recovery_token_tenant_isolation'
+             ) AS policy_exists,
+             (SELECT count(*) FROM pg_policies p WHERE p.tablename = c.relname) AS policy_count
       FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public' AND c.relname = 'account_recovery_tokens'
@@ -110,6 +122,8 @@ describeDb('account_recovery_tokens RLS (batch-03 reconcile)', () => {
     expect(rows[0].relrowsecurity).toBe(true);
     expect(rows[0].relforcerowsecurity).toBe(true);
     expect(rows[0].policy_exists).toBe(true);
+    // One policy, not two: two equivalent policies is the state this spec caught.
+    expect(rows[0].policy_count).toBe(1n);
   });
 
   it('tenant-scoped reads see only the actuated tenant; cross-tenant are invisible', async () => {

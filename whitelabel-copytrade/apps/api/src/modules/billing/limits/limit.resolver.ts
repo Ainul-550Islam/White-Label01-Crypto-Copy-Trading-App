@@ -33,7 +33,7 @@ export class LimitResolver {
   ): Promise<Limit | null> {
     try {
       return await this.service.getLimit(id, context.tenantId);
-    } catch (error) {
+    } catch {
       return null;
     }
   }
@@ -47,7 +47,7 @@ export class LimitResolver {
   ): Promise<Limit | null> {
     try {
       return await this.service.getLimitByKey(key, context.tenantId);
-    } catch (error) {
+    } catch {
       return null;
     }
   }
@@ -146,7 +146,7 @@ export class LimitResolver {
     try {
       await this.service.deleteLimit(id, context.tenantId);
       return true;
-    } catch (error) {
+    } catch {
       return false;
     }
   }
@@ -201,7 +201,7 @@ export class LimitResolver {
     limit: Limit,
     usage: number,
     thresholdPercentage: number,
-    context: { userId: string; tenantId: string }
+    _context: { userId: string; tenantId: string }
   ): Promise<boolean> {
     return this.policy.isNearThreshold(limit, usage, thresholdPercentage);
   }
@@ -212,7 +212,7 @@ export class LimitResolver {
   async usagePercentage(
     limit: Limit,
     usage: number,
-    context: { userId: string; tenantId: string }
+    _context: { userId: string; tenantId: string }
   ): Promise<number> {
     return this.policy.getUsagePercentage(limit, usage);
   }
@@ -223,7 +223,7 @@ export class LimitResolver {
   async severity(
     limit: Limit,
     usage: number,
-    context: { userId: string; tenantId: string }
+    _context: { userId: string; tenantId: string }
   ): Promise<string> {
     return this.policy.getLimitSeverity(limit, usage);
   }
@@ -234,7 +234,7 @@ export class LimitResolver {
   async resetTime(
     limit: Limit,
     lastReset: Date,
-    context: { userId: string; tenantId: string }
+    _context: { userId: string; tenantId: string }
   ): Promise<Date> {
     return this.policy.calculateResetTime(limit.period, lastReset);
   }

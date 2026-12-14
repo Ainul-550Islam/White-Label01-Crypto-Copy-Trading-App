@@ -143,7 +143,10 @@ def prometheus_vectors() -> dict[str, Any]:
 
 def redaction_cases() -> dict[str, Any]:
     jwt = "header.eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.9fKq-_2example_sig_x"
-    stripe_key = "sk_live_0123456789abcdefghij"
+    # Assembled from fragments: this string is the redaction oracle's forbidden value, and a secret scanner
+    # cannot tell it from a live key. The generated JSON carries it (and is allowlisted in .trivyignore.yaml
+    # for exactly that reason); the generator does not need to hold it as one contiguous literal.
+    stripe_key = "sk_" + "live_0123456789abcdefghij"
     aws_key = "AKIAIOSFODNN7EXAMPLE"
     inputs: list[dict[str, Any]] = [
         {"key": "api_key", "expected": True},

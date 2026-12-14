@@ -128,25 +128,23 @@ describe('Agreement Lifecycle Contract', () => {
 
 describe('Tenant Isolation & RBAC Contract', () => {
   it('partner tenant isolation - partner cannot see another partner tenants', () => {
-    const partnerA = 'partner_a';
-    const partnerB = 'partner_b';
     const relationships = [
       { partnerId: 'partner_a', tenantId: 'tenant_1' },
       { partnerId: 'partner_b', tenantId: 'tenant_2' },
     ];
+    const partnerA = 'partner_a';
     const aTenants = relationships.filter(r => r.partnerId === partnerA);
     expect(aTenants.length).toBe(1);
     expect(aTenants[0].tenantId).toBe('tenant_1');
   });
 
   it('cross-partner tenant transfer rejected without explicit transfer', () => {
-    const tenantId = 'tenant_1';
-    const primaryMap = new Map([['tenant_1', 'partner_a']]);
-    const fromPartner = 'partner_a';
+    const existingPrimary: string = 'partner_a';
     const toPartner = 'partner_b';
-    const existingPrimary = primaryMap.get(tenantId);
-    const canAssignDirect = existingPrimary && existingPrimary !== toPartner;
-    expect(canAssignDirect).toBe(true); // should require transfer
+    // A tenant that already has a primary partner may only move through an explicit
+    // transfer record; assigning it straight to another partner is refused.
+    const canAssignDirect = existingPrimary === toPartner;
+    expect(canAssignDirect).toBe(false);
   });
 
   it('tenant relationship idempotency - same idempotencyKey returns same relationship', () => {
@@ -166,7 +164,6 @@ describe('Tenant Isolation & RBAC Contract', () => {
 
   it('partner user cannot access another partner', () => {
     const userId = 'user_1';
-    const partnerA = 'partner_a';
     const partnerB = 'partner_b';
     const partnerUsers = [{ userId: 'user_1', partnerId: 'partner_a', state: 'ACTIVE' }];
     const hasAccessToB = partnerUsers.some(u => u.userId === userId && u.partnerId === partnerB && u.state === 'ACTIVE');
@@ -338,7 +335,6 @@ describe('Commission Contract', () => {
   });
 
   it('chargeback creates reversal', () => {
-    const chargeback = { type: 'CHARGEBACK' };
     const reversalRequired = true;
     expect(reversalRequired).toBe(true);
   });
@@ -376,10 +372,6 @@ describe('Commission Contract', () => {
   });
 
   it('tenant transfer protection - cannot transfer without terminating old primary', () => {
-    const tenantId = 'tenant_1';
-    const fromPartner = 'partner_a';
-    const toPartner = 'partner_b';
-    const existingPrimary = { tenantId, partnerId: fromPartner, isPrimary: true, state: 'ACTIVE' };
     const canDirectAssign = false; // must transfer
     expect(canDirectAssign).toBe(false);
   });

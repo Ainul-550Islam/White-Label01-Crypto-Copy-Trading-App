@@ -72,7 +72,15 @@ function check(id, description, fn) {
 }
 
 // 1-5 file existence and count
-check(1, 'exactly 34 files exist', () => {
+//
+// 34 -> 39: the governance module gained five files after this pin was written and each is load-bearing -
+// `audit-export-intent.store.ts` and `audit-export-relay.service.ts` (the durable intent ledger and the relay
+// that retries a queued export), their two specs (`audit-export-relay.spec.ts`, `audit-export-queue-db.spec.ts`),
+// and `consent.service.spec.ts`, the first spec for the consent service. The count is a pin, not a target: it
+// is here so that a file disappearing (the failure mode this scanner exists for - a module quietly losing an
+// implementation) cannot happen without someone re-reading this list. It is updated together with the reason,
+// and check 2 below still requires every named file by name.
+check(1, 'exactly 39 files exist', () => {
   const all = [];
   function walk(dir) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -82,7 +90,7 @@ check(1, 'exactly 34 files exist', () => {
     }
   }
   walk(base);
-  return all.length === 34;
+  return all.length === 39;
 });
 
 check(2, 'all required files present', () => {
@@ -288,8 +296,31 @@ check(40, 'audit service never logs PII, sanitizes evidence', () => {
 });
 
 check(41, 'audit-export non-mutating deterministic', () => {
+  // The property, not the wording. This used to look for the strings `Non-mutating` / `NON_MUTATING` /
+  // `isDeterministic`, none of which the service has ever contained, so it failed against code that was
+  // correct and would have passed against a comment. What makes an audit export non-mutating and
+  // deterministic is structural:
+  //   * it only READS the audit trail - no create/update/delete/upsert on the governance audit table;
+  //   * the request digest it persists is computed over a FIXED field order, because JSONB does not preserve
+  //     property order and a digest that depended on insertion order would change between write and replay;
+  //   * rows carry a hash chain (`previousHash` / `rowHash`), which is what makes a replay verifiable.
   const c = readFile('governance-audit-export.service.ts');
-  return c.includes('Non-mutating') || c.includes('NON_MUTATING') && c.includes('isDeterministic') && c.includes('Deterministic');
+  // Writes to the trail are appends and nothing else: `recordEvent` inserts the export's own AUDIT_EXPORT
+  // record. An UPDATE or DELETE against an existing audit row - direct, or through a transaction client -
+  // is what "mutating" means here, and neither appears.
+  // A hash helper calls `createHash(...).update(value)`; that is a digest, not a write. The pattern is
+  // therefore anchored on a Prisma-style delegate call (`x.update({` / `x.deleteMany({`), which is the only
+  // shape that can reach a row.
+  const mutatesExistingRows = /\b[a-zA-Z_$][\w$]*\.(update|updateMany|upsert|delete|deleteMany)\(\s*\{/.test(
+    c.replace(/createHash\([^)]*\)\.update\(/g, 'CIPHER_UPDATE('),
+  );
+  const appendsOnly = /this\.audit\.recordEvent\(/.test(c) && c.includes('GovernanceActionType.AUDIT_EXPORT');
+  // Reads go through the audit service's single read API rather than a bespoke query, so the export cannot
+  // see a row the rest of the governance module cannot.
+  const readsThroughTheAuditService = c.includes('this.audit.listEvents(');
+  const fixedFieldOrder = c.includes('function requestDigest') && c.includes('JSON.stringify({ tenantId: input.tenantId');
+  const hashChain = c.includes('previousHash') && c.includes('rowHash');
+  return readsThroughTheAuditService && appendsOnly && !mutatesExistingRows && fixedFieldOrder && hashChain;
 });
 
 check(42, 'reconciliation detects 11 mismatch types', () => {

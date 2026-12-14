@@ -81,6 +81,42 @@ whitelabel-copytrade/
 
 ---
 
+## Readiness, as measured
+
+Three numbers people ask for, and where each one actually comes from.
+
+| Claim | Value | Source of truth |
+| --- | --- | --- |
+| Database migrations | 68 directories | `apps/api/prisma/migrations/` (one directory per migration; `migration_lock.toml` is not one). `scripts/readme-claims.test.mjs` fails when this row and the directory disagree, in either direction. |
+| Guards and suites | see the ledger | [`docs/sale/READINESS_STATUS.md`](docs/sale/READINESS_STATUS.md), rendered by `node scripts/gen-readiness-ledger.mjs` from the commands it ran on this commit. |
+| Gap-parity evidence | 100% (scanner proxy) | [`NEXT.md`](NEXT.md). A file scanner's score: it counts artefacts, runs no tests, and is not a readiness claim. |
+
+### Order execution, per venue
+
+Real order placement is the one capability a buyer should check venue by venue,
+because "supports Bybit" can mean "can read Bybit balances" in a great many
+platforms. What this tree can do:
+
+| Venue | Market data | Balances / positions / history | Order placement |
+| --- | --- | --- | --- |
+| Binance (spot) | yes | yes | **yes** - `binance/`, wired since Part 19 |
+| Binance (USD-M futures) | yes | yes | **yes** - `binance_futures/` |
+| Bybit (spot + linear) | yes | yes | **yes** - `bybit/` (Batch 06) |
+| OKX (spot + USDT swap) | yes | yes | **yes** - `okx/` (Batch 06) |
+| Kraken, Coinbase | read-only | yes | no - market data and account reads only |
+
+`ExchangeRegistry.tradeable_exchanges()` is the machine-readable form of that
+column and is what the admin console shows an operator; a venue that is
+registered without a trading factory reports `supportsTrading: false` rather
+than failing at the first order. LIVE transmission remains refused for every
+venue (`EXECUTION_ENABLED=false`, `EXECUTION_MODE=live` refused) until a venue
+passes the enablement review in
+[docs/PART19_LIVE_ENABLEMENT.md](docs/PART19_LIVE_ENABLEMENT.md). Testnet and
+demo proofs, and exactly what each one demonstrates, are in
+[docs/live/TESTNET_PROOF.md](docs/live/TESTNET_PROOF.md).
+
+---
+
 ## Quick start
 
 ```bash

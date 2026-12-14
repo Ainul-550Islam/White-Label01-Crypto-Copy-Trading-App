@@ -936,7 +936,12 @@ test('--verify-rls: the shipped artifacts agree on scope, and the answer is stil
   assert.ok(expectedTables > 0, 'the coverage artifact must not be empty');
   assert.equal(document.scope.enabled, expectedTables);
   assert.equal(document.scope.covered, expectedTables);
-  assert.equal(document.scope.disabled, expectedTables);
+  // disable.sql is narrower by exactly the mandatory class: those tables are armed on purpose and
+  // the generated rollback must never disarm them (see rls_coverage.json `mandatory`).
+  const mandatoryTables = (coverage.mandatory ?? []).length;
+  assert.ok(mandatoryTables > 0, 'the coverage artifact must declare the mandatory class');
+  assert.equal(document.scope.disabled, expectedTables - mandatoryTables);
+  assert.equal(document.scope.withheld.length, mandatoryTables);
   // The evidence ledger has never been written, which is the honest grade for a fresh deployment.
   assert.equal(byName.get('evidence-ledger').grade, 'unverified');
   assert.equal(document.grade, 'unverified');

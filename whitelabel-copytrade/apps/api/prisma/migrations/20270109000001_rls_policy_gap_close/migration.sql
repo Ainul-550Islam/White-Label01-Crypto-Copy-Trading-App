@@ -67,3 +67,20 @@ CREATE POLICY tenant_isolation ON "exchange_credential_rotations"
 -- a strict policy here would hide the NULL-tenant platform rows that are
 -- nobody's cross-tenant secret. The exclusion is a decision, listed in
 -- rls_coverage.json and pinned by rls-coverage.spec.ts - never an oversight.
+
+-- Covered by their own mandatory policy instead of `tenant_isolation` (batch-02 manifest):
+
+--   account_recovery_tokens            (AccountRecoveryToken) -> account_recovery_token_tenant_isolation
+--   copy_budget_reduction_intents      (CopyBudgetReductionIntent) -> copy_budget_reduction_tenant_isolation
+--   copy_budgets                       (CopyBudget) -> copy_budget_tenant_isolation
+--   developer_mutation_intents         (DeveloperMutationIntent) -> tenant_isolation
+--   governance_audit_export_intents    (GovernanceAuditExportIntent) -> governance_audit_export_intent_tenant_isolation
+--   login_devices                      (LoginDevice) -> login_device_tenant_isolation
+--   mobile_push_attempts               (MobilePushAttempt) -> mobile_push_attempt_tenant_isolation
+--   mobile_push_devices                (MobilePushDevice) -> mobile_push_device_tenant_isolation
+--   user_preferences                   (UserPreferences) -> tenant_isolation
+--   withdrawal_destinations            (WithdrawalDestination) -> withdrawal_destination_tenant_isolation
+-- Adding the generic policy to these tables as well would leave every one of them
+-- with two equivalent policies, which is how "does this table have its mandatory
+-- policy?" stopped being answerable by inspection. Their canonical policy is installed
+-- by the migration that owns the rule, and customer-settings-rls-db.spec.ts asserts it.

@@ -1035,19 +1035,35 @@ export function verifyRlsEvidence(manifest, { root = ROOT, nowMs = Date.now() } 
     }
   }
 
+  // The mandatory class (rls_coverage.json `mandatory`): tables whose tenant policy was added
+  // deliberately and which the generated rollback must NEVER disarm. So the pair is no longer
+  // symmetric - it is symmetric for everything except those, and that exception is exactly the
+  // property being checked. Without the class (an older artifact) the strict symmetry still applies.
+  const mandatory = coverage?.mandatory instanceof Array
+    ? new Set(coverage.mandatory.map((row) => String(row?.table ?? '').toLowerCase()))
+    : new Set();
+
+  let scopeWithheld = null;
   if (disabled === null || enabled === null) {
     record('scope:enable-vs-disable', 'unverified', 'one of the two scripts is unavailable to compare');
   } else if (enabled.size === 0 && disabled.size === 0) {
     record('scope:enable-vs-disable', 'unverified', 'neither script names a table; an empty pair of sets proves nothing');
   } else {
     const asymmetric = [...new Set([...enabled, ...disabled])].filter((t) => !(enabled.has(t) && disabled.has(t))).sort();
+    const withheld = asymmetric.filter((t) => mandatory.has(t) && enabled.has(t) && !disabled.has(t));
+    scopeWithheld = withheld;
+    const unexpected = asymmetric.filter((t) => !(mandatory.has(t) && enabled.has(t) && !disabled.has(t)));
     record(
       'scope:enable-vs-disable',
-      asymmetric.length === 0 ? 'pass' : 'fail',
-      asymmetric.length === 0
-        ? `${enabled.size} table(s) can be enabled and ${disabled.size} disabled - the rollback is exactly as wide as the change`
-        : `asymmetric tables (enable without disable, or the reverse): [${asymmetric.join(', ')}]`,
-      { asymmetric },
+      unexpected.length === 0 ? 'pass' : 'fail',
+      unexpected.length === 0
+        ? `${enabled.size} table(s) can be enabled and ${disabled.size} disabled` +
+            (withheld.length === 0
+              ? ' - the rollback is exactly as wide as the change'
+              : `; ${withheld.length} mandatory table(s) are armed and deliberately withheld from the rollback: [${withheld.join(', ')}]`)
+        : 'asymmetric tables outside the mandatory class (enable without disable, or the reverse): ' +
+            `[${unexpected.join(', ')}]`,
+      { asymmetric, withheld, unexpected },
     );
   }
 
@@ -1118,7 +1134,15 @@ export function verifyRlsEvidence(manifest, { root = ROOT, nowMs = Date.now() } 
     requiredGrade: evidence.requiredGrade ?? null,
     verifier: evidence.verifier ?? null,
     ledger: { path: ledgerRel, entries: parsed.entries.length, problems: parsed.problems },
-    scope: { covered: covered?.size ?? null, enabled: enabled?.size ?? null, disabled: disabled?.size ?? null, stamps },
+    scope: {
+      covered: covered?.size ?? null,
+      enabled: enabled?.size ?? null,
+      disabled: disabled?.size ?? null,
+      // Armed on purpose, deliberately absent from the generated rollback: reported
+      // rather than folded into an asymmetry, so an auditor can see the exception by name.
+      withheld: [...(scopeWithheld ?? [])].sort(),
+      stamps,
+    },
     checks,
     findings,
     // The sentence that keeps this tool in its lane. A status page that printed `"enabled": true`

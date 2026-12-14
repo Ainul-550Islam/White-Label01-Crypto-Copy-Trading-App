@@ -3,7 +3,11 @@ import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 import { BlockchainProviderFactory } from './blockchain-provider.factory';
 import { CustodyAuditService } from './custody-audit.service';
-import { deterministicIdempotencyKey, redactSecrets } from './custody.types';
+import { CustodyAuditAction, deterministicIdempotencyKey, redactSecrets } from './custody.types';
+import { Prisma } from '@prisma/client';
+import { jsonInput, jsonObject } from '../../infrastructure/prisma/json-input';
+import { CustodyReconciliationType } from '@prisma/client';
+import type { CustodyDeposit, CustodyReconciliation, CustodyWallet, CustodyWalletAddress } from '@prisma/client';
 
 /** Values of the Prisma CustodyReconciliationType enum (coarse categories). */
 export const CUSTODY_RECONCILIATION_CATEGORIES = new Set(['WALLET', 'TRANSACTION', 'DEPOSIT', 'WITHDRAWAL', 'BALANCE', 'RESERVE', 'FEE', 'CONFIRMATION', 'SETTLEMENT']);
@@ -40,22 +44,66 @@ export function custodyReconciliationCategory(type: string): string {
   }
 }
 
-/** API view of a CustodyReconciliation row: type/description/severity/asset/network/resolved/evidence. */
-export function toCustodyFindingView(row: any): any {
-  if (!row) return row;
-  const details = row.discrepancyDetails && typeof row.discrepancyDetails === 'object' ? row.discrepancyDetails : {};
-  const resolution = details.resolution && typeof details.resolution === 'object' ? details.resolution : {};
+/**
+ * The mapper's literals are the Prisma enum's members, but the compiler cannot know that from a `string`
+ * return. Validating against the enum's own member list turns a future drift into a refusal instead of
+ * a write the database rejects.
+ */
+function asReconciliationType(value: string): CustodyReconciliationType {
+  const category = custodyReconciliationCategory(value);
+  const known = Object.values(CustodyReconciliationType) as string[];
+  if (!known.includes(category)) {
+    throw new BadRequestException(`Unknown custody reconciliation category: ${category}`);
+  }
+  return category as CustodyReconciliationType;
+}
+
+/**
+ * API view of a CustodyReconciliation row: type/description/severity/asset/network/resolved/evidence.
+ *
+ * `discrepancy_details` is a Json column, so every field taken from it is narrowed to the type the view
+ * promises instead of being passed through as whatever the column happens to hold. `id` is nullable
+ * because a finding that could not be persisted is still returned to the operator - with `persisted:
+ * false` and no id - rather than being reported as stored.
+ */
+export interface CustodyFindingView {
+  id: string | null;
+  persisted: boolean;
+  type: string | null;
+  description: string | null;
+  severity: string;
+  assetId: string | null;
+  networkId: string | null;
+  walletId: string | null;
+  evidence: Record<string, unknown>;
+  resolved: boolean;
+  /** Who resolved the finding (`resolved_by`). The row records it; the view must report it. */
+  resolvedBy: string | null;
+  resolutionNote: string | null;
+  correctiveAction: string | null;
+}
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+export function toCustodyFindingView(row: CustodyReconciliation): CustodyFindingView {
+  const details = jsonObject(row.discrepancyDetails);
+  const resolution = jsonObject(details.resolution);
   return {
-    ...row,
+    id: row.id,
+    persisted: true,
     type: row.discrepancyType ?? row.reconciliationType,
-    assetId: details.assetId ?? null,
-    networkId: details.networkId ?? null,
-    description: details.description ?? null,
-    severity: details.severity ?? (row.isCritical ? 'CRITICAL' : 'MEDIUM'),
-    evidence: details.evidence ?? {},
+    assetId: text(details.assetId),
+    networkId: text(details.networkId),
+    description: text(details.description),
+    severity: text(details.severity) ?? (row.isCritical ? 'CRITICAL' : 'MEDIUM'),
+    walletId: row.walletId,
+    evidence: jsonObject(details.evidence),
     resolved: Boolean(row.isResolved),
-    resolutionNote: resolution.resolutionNote ?? null,
-    correctiveAction: resolution.correctiveAction ?? null,
+    resolvedBy: text(row.resolvedBy),
+    resolutionNote: text(resolution.resolutionNote),
+    correctiveAction: text(resolution.correctiveAction),
   };
 }
 
@@ -76,7 +124,7 @@ export interface CustodyReconciliationReadFailure {
 }
 
 export interface CustodyReconciliationReport {
-  findings: any[];
+  findings: CustodyFindingView[];
   walletsChecked: number;
   readFailures: CustodyReconciliationReadFailure[];
   unpersistedCount: number;
@@ -103,7 +151,7 @@ export class CustodyReconciliationService {
    * Runs the reconciliation and returns the findings (the API response shape, unchanged).
    * Use runReconciliationReport() to also see which checks could not read their data.
    */
-  async runReconciliation(params: CustodyReconciliationRunParams): Promise<any[]> {
+  async runReconciliation(params: CustodyReconciliationRunParams): Promise<CustodyFindingView[]> {
     const report = await this.runReconciliationReport(params);
     return report.findings;
   }
@@ -119,7 +167,7 @@ export class CustodyReconciliationService {
   async runReconciliationReport(params: CustodyReconciliationRunParams): Promise<CustodyReconciliationReport> {
     const { tenantId, assetId, networkId, walletId, operatorId = null, correlationId = null } = params;
 
-    const findings: any[] = [];
+    const findings: CustodyFindingView[] = [];
     const readFailures: CustodyReconciliationReadFailure[] = [];
     const noteReadFailure = (check: string, failedWalletId: string | null, e: unknown) => {
       const error = this.persistErrorCode(e);
@@ -128,13 +176,13 @@ export class CustodyReconciliationService {
     };
 
     // Get wallets
-    let wallets: any[] = [];
+    let wallets: CustodyWallet[] = [];
     try {
-      const where: any = { tenantId };
+      const where: Prisma.CustodyWalletWhereInput = { tenantId };
       if (walletId) where.id = walletId;
       if (assetId) where.assetId = assetId;
       if (networkId) where.networkId = networkId;
-      wallets = await (this.prisma as any).custodyWallet.findMany({ where, take: 100 });
+      wallets = await this.prisma.custodyWallet.findMany({ where, take: 100 });
     } catch (e) {
       wallets = [];
       noteReadFailure('wallets', null, e);
@@ -145,37 +193,45 @@ export class CustodyReconciliationService {
         // Check provider wallet without internal record and vice versa
         // An unresolvable provider (unsupported network/asset, or no configured adapter) IS the
         // WALLET_WITHOUT_PROVIDER_RECORD finding; the reason code is logged next to it.
-        const provider = await this.providerFactory
-          .getProviderForNetwork({ networkId: wallet.networkId, assetId: wallet.assetId })
-          .catch((e: unknown) => {
-            this.logger.warn({ event: 'custody.reconciliation.provider_unresolved', tenantId, walletId: wallet.id, error: this.persistErrorCode(e) });
-            return null;
-          });
+        const provider = wallet.networkId === null || wallet.assetId === null
+          // A wallet with no asset/network identity cannot be resolved to a provider; it is reported
+          // through the same WALLET_WITHOUT_PROVIDER_RECORD branch as every other unresolvable provider.
+          ? null
+          : await this.providerFactory
+            .getProviderForNetwork({ networkId: wallet.networkId, assetId: wallet.assetId })
+            .catch((e: unknown) => {
+              this.logger.warn({ event: 'custody.reconciliation.provider_unresolved', tenantId, walletId: wallet.id, error: this.persistErrorCode(e) });
+              return null;
+            });
         if (!provider) {
           findings.push(await this.createFinding({ tenantId, walletId: wallet.id, assetId: wallet.assetId, networkId: wallet.networkId, type: 'WALLET_WITHOUT_PROVIDER_RECORD', description: `Wallet ${wallet.id} has no provider record for ${wallet.networkId}`, operatorId, correlationId }));
           continue;
         }
 
         // Check addresses
-        let addresses: any[] = [];
+        let addresses: CustodyWalletAddress[] = [];
         try {
-          addresses = await (this.prisma as any).custodyWalletAddress.findMany({ where: { tenantId, walletId: wallet.id }, take: 100 });
+          addresses = await this.prisma.custodyWalletAddress.findMany({ where: { tenantId, walletId: wallet.id }, take: 100 });
         } catch (e) {
           addresses = [];
           noteReadFailure('addresses', wallet.id, e);
         }
 
         for (const addr of addresses) {
-          // ADDRESS_OWNERSHIP_MISMATCH
+          // ADDRESS_OWNERSHIP_MISMATCH.
+          // Known gap, recorded rather than silently "fixed": the query above filters by walletId, so
+          // addr.walletId === wallet.id always holds and this branch cannot fire. Making it live means
+          // deciding what ownership to compare against (the provider's, or a tenant-wide address scan),
+          // which is a reconciliation-policy decision, not a typing one.
           if (addr.walletId !== wallet.id) {
             findings.push(await this.createFinding({ tenantId, walletId: wallet.id, assetId: addr.assetId, networkId: addr.networkId, type: 'ADDRESS_OWNERSHIP_MISMATCH', description: `Address ${addr.address} ownership mismatch walletId ${addr.walletId} vs ${wallet.id}`, operatorId, correlationId, evidence: { address: addr.address, expectedWalletId: wallet.id, actualWalletId: addr.walletId } }));
           }
         }
 
         // Check deposits vs transactions
-        let deposits: any[] = [];
+        let deposits: CustodyDeposit[] = [];
         try {
-          deposits = await (this.prisma as any).custodyDeposit.findMany({ where: { tenantId, walletId: wallet.id }, take: 100 });
+          deposits = await this.prisma.custodyDeposit.findMany({ where: { tenantId, walletId: wallet.id }, take: 100 });
         } catch (e) {
           deposits = [];
           noteReadFailure('deposits', wallet.id, e);
@@ -184,7 +240,7 @@ export class CustodyReconciliationService {
         for (const dep of deposits) {
           // DEPOSIT_WITHOUT_TRANSACTION
           try {
-            const tx = await (this.prisma as any).custodyTransaction.findFirst({ where: { tenantId, depositId: dep.id } });
+            const tx = await this.prisma.custodyTransaction.findFirst({ where: { tenantId, depositId: dep.id } });
             if (!tx) {
               findings.push(await this.createFinding({ tenantId, walletId: wallet.id, assetId: dep.assetId, networkId: dep.networkId, type: 'DEPOSIT_WITHOUT_TRANSACTION', description: `Deposit ${dep.id} ${dep.transactionHash} without custody transaction`, operatorId, correlationId, evidence: { depositId: dep.id, transactionHash: dep.transactionHash } }));
             } else {
@@ -208,11 +264,11 @@ export class CustodyReconciliationService {
 
         // TRANSACTION_WITHOUT_DEPOSIT for IN direction
         try {
-          const txs = await (this.prisma as any).custodyTransaction.findMany({ where: { tenantId, walletId: wallet.id, direction: 'IN' }, take: 100 });
+          const txs = await this.prisma.custodyTransaction.findMany({ where: { tenantId, walletId: wallet.id, direction: 'IN' }, take: 100 });
           for (const tx of txs) {
             if (!tx.depositId) {
               // Check if deposit exists with same hash
-              const dep = await (this.prisma as any).custodyDeposit.findFirst({ where: { tenantId, transactionHash: tx.transactionHash } });
+              const dep = await this.prisma.custodyDeposit.findFirst({ where: { tenantId, transactionHash: tx.transactionHash } });
               if (!dep) {
                 findings.push(await this.createFinding({ tenantId, walletId: wallet.id, assetId: tx.assetId, networkId: tx.networkId, type: 'TRANSACTION_WITHOUT_DEPOSIT', description: `Transaction ${tx.id} ${tx.transactionHash} IN without deposit`, operatorId, correlationId, evidence: { transactionId: tx.id, transactionHash: tx.transactionHash } }));
               }
@@ -224,15 +280,15 @@ export class CustodyReconciliationService {
 
         // WITHDRAWAL_WITHOUT_TRANSACTION and TRANSACTION_WITHOUT_WITHDRAWAL
         try {
-          const withdrawals = await (this.prisma as any).custodyWithdrawal.findMany({ where: { tenantId, walletId: wallet.id }, take: 100 });
+          const withdrawals = await this.prisma.custodyWithdrawal.findMany({ where: { tenantId, walletId: wallet.id }, take: 100 });
           for (const w of withdrawals) {
-            const tx = await (this.prisma as any).custodyTransaction.findFirst({ where: { tenantId, withdrawalId: w.id } });
+            const tx = await this.prisma.custodyTransaction.findFirst({ where: { tenantId, withdrawalId: w.id } });
             if (!tx) {
               findings.push(await this.createFinding({ tenantId, walletId: wallet.id, assetId: w.assetId, networkId: w.networkId, type: 'WITHDRAWAL_WITHOUT_TRANSACTION', description: `Withdrawal ${w.id} without transaction`, operatorId, correlationId, evidence: { withdrawalId: w.id, transactionHash: w.transactionHash } }));
             }
           }
 
-          const outTxs = await (this.prisma as any).custodyTransaction.findMany({ where: { tenantId, walletId: wallet.id, direction: 'OUT' }, take: 100 });
+          const outTxs = await this.prisma.custodyTransaction.findMany({ where: { tenantId, walletId: wallet.id, direction: 'OUT' }, take: 100 });
           for (const tx of outTxs) {
             if (!tx.withdrawalId) {
               findings.push(await this.createFinding({ tenantId, walletId: wallet.id, assetId: tx.assetId, networkId: tx.networkId, type: 'TRANSACTION_WITHOUT_WITHDRAWAL', description: `Transaction ${tx.id} OUT without withdrawal`, operatorId, correlationId, evidence: { transactionId: tx.id, transactionHash: tx.transactionHash } }));
@@ -248,7 +304,7 @@ export class CustodyReconciliationService {
 
         // DUPLICATE_TRANSACTION and DUPLICATE_EXTERNAL_REFERENCE
         try {
-          const txs = await (this.prisma as any).custodyTransaction.findMany({ where: { tenantId, walletId: wallet.id }, take: 200 });
+          const txs = await this.prisma.custodyTransaction.findMany({ where: { tenantId, walletId: wallet.id }, take: 200 });
           const hashMap = new Map<string, number>();
           for (const tx of txs) {
             if (tx.transactionHash) {
@@ -267,7 +323,7 @@ export class CustodyReconciliationService {
 
         // REORG_DETECTED — check for REORGED state
         try {
-          const reorged = await (this.prisma as any).custodyTransaction.findMany({ where: { tenantId, walletId: wallet.id, status: 'REORGED' }, take: 20 });
+          const reorged = await this.prisma.custodyTransaction.findMany({ where: { tenantId, walletId: wallet.id, status: 'REORGED' }, take: 20 });
           for (const tx of reorged) {
             findings.push(await this.createFinding({ tenantId, walletId: wallet.id, assetId: tx.assetId, networkId: tx.networkId, type: 'REORG_DETECTED', description: `Reorg detected for transaction ${tx.id} ${tx.transactionHash}`, operatorId, correlationId, evidence: { transactionId: tx.id, transactionHash: tx.transactionHash } }));
           }
@@ -302,27 +358,27 @@ export class CustodyReconciliationService {
   private async createFinding(params: {
     tenantId: string;
     walletId?: string | null;
-    assetId: string;
-    networkId: string;
+    assetId: string | null;
+    networkId: string | null;
     type: string;
     description: string;
     operatorId?: string | null;
     correlationId?: string | null;
-    evidence?: any;
-  }): Promise<any> {
+    evidence?: unknown;
+  }): Promise<CustodyFindingView> {
     const { tenantId, walletId = null, assetId, networkId, type, description, operatorId = null, correlationId = null, evidence = {} } = params;
 
     const idempotencyKey = deterministicIdempotencyKey({
       type: `reconciliation:${type}:${assetId}:${networkId}`,
       tenantId,
       walletId: walletId ?? undefined,
-      assetId,
-      networkId,
+      assetId: assetId ?? undefined,
+      networkId: networkId ?? undefined,
       externalRef: `${type}:${description.slice(0, 50)}`,
     });
 
     try {
-      const existing = await (this.prisma as any).custodyReconciliation.findFirst({ where: { tenantId: params.tenantId, idempotencyKey, isResolved: false } });
+      const existing = await this.prisma.custodyReconciliation.findFirst({ where: { tenantId: params.tenantId, idempotencyKey, isResolved: false } });
       if (existing) return toCustodyFindingView(existing);
     } catch (e) {
       // Dedupe lookup failed: the create below still runs (a duplicate is refused by the
@@ -334,17 +390,17 @@ export class CustodyReconciliationService {
       // CustodyReconciliation columns: coarse reconciliationType enum + discrepancyType (the
       // detailed finding type), isCritical/isResolved, and discrepancyDetails for the rest.
       const severity = this.getSeverityForType(type);
-      const safeEvidence = redactSecrets(evidence) as Record<string, any>;
-      const created = await (this.prisma as any).custodyReconciliation.create({
+      const safeEvidence = jsonObject(redactSecrets(evidence));
+      const created = await this.prisma.custodyReconciliation.create({
         data: {
           tenantId,
-          reconciliationType: custodyReconciliationCategory(type) as any,
+          reconciliationType: asReconciliationType(type),
           walletId: walletId ?? null,
           transactionId: typeof safeEvidence?.transactionId === 'string' ? safeEvidence.transactionId : null,
           depositId: typeof safeEvidence?.depositId === 'string' ? safeEvidence.depositId : null,
           withdrawalId: typeof safeEvidence?.withdrawalId === 'string' ? safeEvidence.withdrawalId : null,
           discrepancyType: type,
-          discrepancyDetails: { assetId, networkId, description, severity, evidence: safeEvidence } as any,
+          discrepancyDetails: jsonInput({ assetId, networkId, description, severity, evidence: safeEvidence }),
           isCritical: severity === 'CRITICAL',
           isResolved: false,
           idempotencyKey,
@@ -355,9 +411,9 @@ export class CustodyReconciliationService {
       await this.auditService.log({
         tenantId,
         walletId: walletId ?? null,
-        action: 'RECONCILIATION_FINDING' as any,
+        action: CustodyAuditAction.RECONCILIATION_FINDING,
         entityType: 'CUSTODY_RECONCILIATION',
-        entityId: finding.id,
+        entityId: created.id,
         actorId: operatorId,
         correlationId,
         evidence: { type, description, assetId, networkId, walletId },
@@ -377,7 +433,22 @@ export class CustodyReconciliationService {
         networkId,
         error: this.persistErrorCode(e),
       });
-      return { id: null, persisted: false, type, description, assetId, networkId, walletId };
+      return {
+        id: null,
+        persisted: false,
+        type,
+        description,
+        severity: this.getSeverityForType(type),
+        assetId,
+        networkId,
+        walletId,
+        evidence: {},
+        resolved: false,
+        // An unpersisted finding was never resolved: there is no resoler to name.
+        resolvedBy: null,
+        resolutionNote: null,
+        correctiveAction: null,
+      };
     }
   }
 
@@ -397,22 +468,22 @@ export class CustodyReconciliationService {
     return 'MEDIUM';
   }
 
-  async resolveFinding(params: { tenantId: string; reconciliationId: string; operatorId: string; resolutionNote: string; correctiveAction?: string | null }): Promise<any> {
+  async resolveFinding(params: { tenantId: string; reconciliationId: string; operatorId: string; resolutionNote: string; correctiveAction?: string | null }): Promise<CustodyFindingView> {
     const { tenantId, reconciliationId, operatorId, resolutionNote, correctiveAction = null } = params;
 
-    const finding = await (this.prisma as any).custodyReconciliation.findFirst({ where: { id: reconciliationId, tenantId } });
+    const finding = await this.prisma.custodyReconciliation.findFirst({ where: { id: reconciliationId, tenantId } });
     if (!finding) throw new BadRequestException('Reconciliation finding not found');
 
     // Reconciliation is diagnostic unless explicitly authorized corrective workflow — preserve history
     const details = finding.discrepancyDetails && typeof finding.discrepancyDetails === 'object' ? finding.discrepancyDetails : {};
-    const resolvedRow = await (this.prisma as any).custodyReconciliation.update({
+    const resolvedRow = await this.prisma.custodyReconciliation.update({
       where: { id: reconciliationId },
       data: {
         isResolved: true,
         resolvedAt: new Date(),
         resolvedBy: operatorId,
         // No resolutionNote/correctiveAction columns: kept with the discrepancy details.
-        discrepancyDetails: { ...details, resolution: { resolutionNote, correctiveAction } } as any,
+        discrepancyDetails: jsonInput({ ...details, resolution: { resolutionNote, correctiveAction } }),
       },
     });
     const resolved = toCustodyFindingView(resolvedRow);
@@ -420,7 +491,7 @@ export class CustodyReconciliationService {
     await this.auditService.log({
       tenantId,
       walletId: finding.walletId,
-      action: 'RECONCILIATION_RESOLVED' as any,
+      action: CustodyAuditAction.RECONCILIATION_RESOLVED,
       entityType: 'CUSTODY_RECONCILIATION',
       entityId: reconciliationId,
       actorId: operatorId,
@@ -430,25 +501,25 @@ export class CustodyReconciliationService {
     return resolved;
   }
 
-  async listFindings(params: { tenantId: string; walletId?: string; assetId?: string; networkId?: string; type?: string; resolved?: boolean; page?: number; limit?: number }): Promise<{ data: any[]; total: number; page: number; limit: number }> {
+  async listFindings(params: { tenantId: string; walletId?: string; assetId?: string; networkId?: string; type?: string; resolved?: boolean; page?: number; limit?: number }): Promise<{ data: CustodyFindingView[]; total: number; page: number; limit: number }> {
     const { tenantId, walletId, assetId, networkId, type, resolved, page = 1, limit = 50 } = params;
-    const where: any = { tenantId };
+    const where: Prisma.CustodyReconciliationWhereInput = { tenantId };
     if (walletId) where.walletId = walletId;
-    const detailFilters: any[] = [];
+    const detailFilters: Prisma.CustodyReconciliationWhereInput[] = [];
     if (assetId) detailFilters.push({ discrepancyDetails: { path: ['assetId'], equals: assetId } });
     if (networkId) detailFilters.push({ discrepancyDetails: { path: ['networkId'], equals: networkId } });
     if (detailFilters.length > 0) where.AND = detailFilters;
     // A detailed finding type filters discrepancyType; a coarse category filters reconciliationType.
     if (type) {
-      if (CUSTODY_RECONCILIATION_CATEGORIES.has(type)) where.reconciliationType = type;
+      if (CUSTODY_RECONCILIATION_CATEGORIES.has(type)) where.reconciliationType = asReconciliationType(type);
       else where.discrepancyType = type;
     }
     if (resolved !== undefined) where.isResolved = resolved;
 
     try {
       const [data, total] = await Promise.all([
-        (this.prisma as any).custodyReconciliation.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
-        (this.prisma as any).custodyReconciliation.count({ where }),
+        this.prisma.custodyReconciliation.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
+        this.prisma.custodyReconciliation.count({ where }),
       ]);
       return { data: data.map(toCustodyFindingView), total, page, limit };
     } catch (e) {

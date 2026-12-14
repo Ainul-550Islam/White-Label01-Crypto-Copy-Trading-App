@@ -4,7 +4,7 @@ import 'package:wlct_mobile/core/error/app_exception.dart';
 import 'package:wlct_mobile/features/fee_schedule/data/fee_schedule_repository.dart';
 import 'package:wlct_mobile/features/fee_schedule/domain/fee_schedule_models.dart';
 
-import '../support/http_harness.dart';
+import '../../support/http_harness.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -102,9 +102,15 @@ void main() {
     final HttpHarness h = HttpHarness((options) => FixtureResponse.ok(schedule));
     // Compile-time proof: these are String, so a `double` never enters the path.
     final FeeSchedule fee = FeeSchedule.fromJson(schedule);
-    expect(fee.managementFeeRate, isA<String>());
-    expect(fee.profitShareRate, isA<String>());
-    expect(fee.versions.every((FeeScheduleVersion v) => v.managementFeeRate is String), isTrue);
+    // The proof is the assignment, not a runtime check: a `double` in any of these fields stops this from
+    // compiling. The `is String` checks that used to sit here were always true, and the analyzer said so
+    // (`unnecessary_type_check`, a warning - and a warning is fatal to `flutter analyze`).
+    final List<String> rates = <String>[
+      fee.managementFeeRate,
+      fee.profitShareRate,
+      for (final FeeScheduleVersion v in fee.versions) v.managementFeeRate,
+    ];
+    expect(rates, isNotEmpty);
     expect(h.transport.requests, isEmpty); // parsing alone touches no network
   });
 

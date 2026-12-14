@@ -1676,6 +1676,7 @@ destroyed customer accounts on first contact with a real leader.
 | 8 | **MEDIUM** | `npm run test:billing-lib` failed: `roots` swept in the TSX E2E specs, which cannot compile without `jsx` | **Fixed** |
 | 9 | **HIGH** | ≥7 API spec suites do not compile on clean `HEAD` — the CI "API unit and contract tests" job is red | **Documented, open** |
 | 10 | **HIGH** | The nested `whitelabel-copytrade/.github/workflows/ci.yml` never runs `prisma generate` or `build:packages`, so it cannot pass on a clean runner | **Documented, open** |
+| 10a | — | Follow-up, Batch 07 §5z.21: the nested directory was deleted (four stale duplicates) and `infra.yml` moved to the root with a project-relative default, so item 10 no longer describes anything that exists. The live root workflow runs `prisma generate` and `build:packages` before every test step. | **Fixed** |
 | 11 | **MEDIUM** | Shared packages resolve to `dist/`, so **any** test importing `@wlct/*` fails until `npm run build:packages` has run — an undeclared ordering dependency | **Documented, open** |
 | 12 | **MEDIUM** | 339 bare `catch {}` blocks in `apps/api/src` swallow failures silently | **Documented, open** |
 | 13 | **MEDIUM** | `parseFloat` used on money/amount fields in billing, payments, portal and compliance thresholds | **Documented, open** |

@@ -26,6 +26,25 @@ interface FirebaseAdminRuntime {
 
 const loadOptionalDependency = createRequire(__filename);
 
+function errorField(error: unknown, key: string): unknown {
+  if (typeof error !== 'object' || error === null) return undefined;
+  return (error as Record<string, unknown>)[key];
+}
+
+/** FCM reports the rejection code either on the error or on its `errorInfo`. */
+function providerErrorCode(error: unknown): string {
+  const direct = errorField(error, 'code');
+  const info = errorField(error, 'errorInfo');
+  const nested = typeof info === 'object' && info !== null ? errorField(info, 'code') : undefined;
+  const value = direct ?? nested;
+  return typeof value === 'string' ? value.toLowerCase() : '';
+}
+
+function providerErrorMessage(error: unknown): string {
+  const value = errorField(error, 'message');
+  return typeof value === 'string' ? value : '';
+}
+
 /**
  * Push notification integration abstraction/adapter using existing mobile
  * notification infrastructure where configured.
@@ -94,9 +113,9 @@ export class PushNotificationService implements INotificationProvider {
       // Delivery goes through firebase-admin (FCM, which also fronts APNs).
       // Anything short of an actual FCM send is reported as a failure: a
       // push that was only logged must never be recorded as delivered.
-      const token = input.safePayload && typeof (input.safePayload as any).deviceToken === 'string'
-        ? ((input.safePayload as any).deviceToken as string)
-        : null;
+      // `safePayload` is a `Record<string, unknown>` by contract: the token is narrowed, not cast.
+      const rawToken = input.safePayload?.deviceToken;
+      const token = typeof rawToken === 'string' && rawToken.length > 0 ? rawToken : null;
       if (!token) {
         return {
           accepted: false,
@@ -146,9 +165,9 @@ export class PushNotificationService implements INotificationProvider {
           retryable: false,
           deliveredAt: new Date().toISOString(),
         };
-      } catch (e: any) {
-        const code = String(e?.code ?? e?.errorInfo?.code ?? '').toLowerCase();
-        const message = String(e?.message ?? '');
+      } catch (e) {
+        const code = providerErrorCode(e);
+        const message = providerErrorMessage(e);
         const isInvalidToken =
           code.includes('registration-token-not-registered') ||
           code.includes('invalid-registration-token') ||
@@ -172,8 +191,8 @@ export class PushNotificationService implements INotificationProvider {
           failureReason: 'Push provider temporarily unavailable.',
         };
       }
-    } catch (error: any) {
-      this.logger.error('Push provider error');
+    } catch (error) {
+      this.logger.error(`Push provider error: ${providerErrorMessage(error) || 'unknown'}`);
       return {
         accepted: false,
         providerReference: null,
@@ -206,7 +225,7 @@ export class PushNotificationService implements INotificationProvider {
         }
       }
       return admin.messaging();
-    } catch (e) {
+    } catch {
       this.logger.warn('firebase-admin unavailable');
       return null;
     }

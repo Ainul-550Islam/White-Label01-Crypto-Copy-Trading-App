@@ -295,7 +295,7 @@ export class ExchangeOrderSyncService {
     let provider;
     try {
       provider = this.providerFactory.getProvider(input.venue, input.environment);
-    } catch (e) {
+    } catch {
       return { state: ExchangeSyncState.FAILED, processed: 0, created: 0, skipped: 0, durationMs: Date.now() - start };
     }
 

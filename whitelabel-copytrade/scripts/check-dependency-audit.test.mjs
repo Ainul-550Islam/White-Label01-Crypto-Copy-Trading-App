@@ -160,7 +160,14 @@ test('a missing or unreadable report is an error, never an empty result', () => 
 
 test('the committed baseline explains every advisory it accepts, and is not expired', () => {
   const baseline = JSON.parse(readFileSync(BASELINE_PATH, 'utf8'));
-  assert.ok(baseline.entries.length > 0, 'the baseline must list the exceptions this tree actually carries');
+  // An empty baseline is the goal, not a failure. This assertion used to be `entries.length > 0`,
+  // which made the suite require that the tree carry at least one accepted advisory: the moment the
+  // last one was fixed rather than waived, a correct tree failed the test. What the policy actually
+  // promises is the converse - every entry that *is* present names its advisory, says why, names an
+  // owner and carries an unexpired date - so that is what is asserted, for however many entries exist.
+  // (The gate itself, not this test, is what checks that the baseline covers the report.)
+  assert.ok(Array.isArray(baseline.entries), 'the baseline must carry an entries array');
+  assert.match(baseline.generatedAt, /^\d{4}-\d{2}-\d{2}T/, 'the baseline records when it was generated');
   for (const entry of baseline.entries) {
     assert.ok(entry.id && entry.package, 'every entry names its advisory and package');
     assert.ok(entry.reason && entry.reason.length > 20, `${entry.package} needs a real reason, not a placeholder`);

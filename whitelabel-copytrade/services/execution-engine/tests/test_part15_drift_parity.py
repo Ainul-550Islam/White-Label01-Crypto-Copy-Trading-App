@@ -109,6 +109,11 @@ def manifest_tables(manifest: dict[str, object], key: str) -> list[str]:
     return tables
 
 
+def mandatory_tables(manifest: dict) -> list[str]:
+    """Tables whose policy is table-specific and mandatory (armed, never rolled back)."""
+    return [entry["table"] for entry in manifest.get("mandatory", [])]
+
+
 def covered_tables(text: str) -> list[str]:
     return sorted(set(re.findall(r'ALTER TABLE "([a-z_]+)" ENABLE ROW LEVEL SECURITY;', text)))
 
@@ -126,13 +131,51 @@ def disabled_tables(text: str) -> list[str]:
 
 
 def migrated_tables(migration: str) -> dict[str, str]:
-    """table -> the CREATE POLICY block that covers it."""
+    """table -> the CREATE POLICY block that covers it.
+
+    The policy *name* is written both unquoted (`CREATE POLICY
+    account_order_size_limits_tenant ON ...`) and quoted (`CREATE POLICY
+    "customer_deposit_issuance_tenant_isolation" ON ...`), because an unquoted
+    lower-case identifier and a quoted one name the same policy in PostgreSQL.
+    The first version of this pattern only accepted the unquoted spelling, which
+    held for every table the generator touches - it emits `tenant_isolation`
+    unquoted - and silently reported "enabled but has no policy" for the six
+    tables whose rules are hand-written in the migration that owns them. The
+    regeneration that added those six tables to enable.sql is what exposed it.
+    """
     blocks: dict[str, str] = {}
     for match in re.finditer(
-        r'CREATE POLICY (\w+) ON "([a-z_]+)"(.*?);', migration, re.DOTALL
+        r'CREATE POLICY "?(\w+)"? ON "([a-z_]+)"(.*?);', migration, re.DOTALL
     ):
         blocks[match.group(2)] = f"{match.group(1)}{match.group(3)}"
     return blocks
+
+
+#: The two spellings the history uses for "the tenant of this request". The generator emits the function
+#: `wlct_current_tenant_id()`; the older hand-written policies open-code the same GUC read. Both are the
+#: same predicate - a policy that uses either is fail-closed when `app.tenant_id` is unset - so the check
+#: accepts both instead of demanding a rewrite of SQL that is already correct.
+TENANT_PREDICATES = (
+    'wlct_current_tenant_id()',
+    "NULLIF(current_setting('app.tenant_id', true), '')::uuid",
+)
+
+
+def tenant_scoped(block: str) -> bool:
+    """True when the policy restricts both reads and writes to the request tenant.
+
+    `USING` governs which rows the tenant can see and `WITH CHECK` which rows it can write; a policy with
+    only one of them leaks in the other direction, so both are required. Double quotes are dropped first
+    because `"tenant_id"` and `tenant_id` are the same column.
+    """
+    normalised = block.replace('"', '')
+    using = normalised.split('USING (', 1)
+    check = normalised.split('WITH CHECK (', 1)
+    if len(using) < 2 or len(check) < 2:
+        return False
+    return any(predicate in using[1] for predicate in TENANT_PREDICATES) and any(
+        predicate in check[1] for predicate in TENANT_PREDICATES
+    )
 
 
 #: The heads of a statement a driver would actually run. Deliberately
@@ -147,6 +190,18 @@ READ_ONLY = "SET TRANSACTION READ ONLY"
 ENABLE = rls_artifact("enable.sql")
 DISABLE = rls_artifact("disable.sql")
 MIGRATION_SQL = "\n".join(path.read_text(encoding="utf-8") for path in MIGRATION_FILES)
+
+#: Every migration, not just the generated RLS ones. A covered table does not have to get its policy from
+#: the generator: six tables carry a named rule written by the migration that created them
+#: (account_order_size_limits and its update-intent ledger, the two customer-deposit-address tables, the
+#: institutional-risk-policy update intents and the user position-limit update intents). Once those tables
+#: were modelled they entered enable.sql, and a check that only reads the three generated migrations then
+#: reported "enabled but has no policy" for protection that had been in place for months. The history is
+#: therefore read in full; MIGRATION_SQL stays narrow because the exclusion-list assertions parse the
+#: generated restatements specifically.
+ALL_MIGRATION_FILES = sorted(MIGRATION_DIRECTORY.glob("*/migration.sql"))
+assert ALL_MIGRATION_FILES, "the migration directory is empty"
+ALL_MIGRATION_SQL = "\n".join(path.read_text(encoding="utf-8") for path in ALL_MIGRATION_FILES)
 
 
 class TestProbeTableSetMatchesTheArtifacts:
@@ -165,9 +220,26 @@ class TestProbeTableSetMatchesTheArtifacts:
         assert EVIDENCE_LEDGER_TABLE == retention_module.TABLE_RETENTION_RUNS
         assert EVIDENCE_LEDGER_TABLE in PROBE_TABLES
 
-    def test_enable_and_disable_are_an_exact_pair(self) -> None:
+    def test_enable_and_disable_are_an_exact_pair_except_for_mandatory_protection(self) -> None:
+        """enable.sql arms every covered table; disable.sql rolls back all but the mandatory ones.
+
+        The pair used to be an exact equality. `apps/api/src/infrastructure/prisma/fixtures/
+        batch02_mandatory_rls.json` names tables whose protection was added deliberately - customer
+        settings, recovery tokens, push devices, withdrawal destinations - and a second spec
+        (customer-settings-rls-db.spec.ts) requires the generated rollback never to disarm them. The
+        equality cannot hold alongside that, so the invariant is now: the two files differ by exactly
+        the mandatory manifest, disable.sql is internally consistent (NO FORCE == DISABLE), and
+        enable.sql FORCEs what it ENABLEs.
+        """
         assert covered_tables(ENABLE) == forced_tables(ENABLE)
-        assert unforced_tables(DISABLE) == disabled_tables(DISABLE) == covered_tables(ENABLE)
+        assert unforced_tables(DISABLE) == disabled_tables(DISABLE)
+        mandatory = set(mandatory_tables(coverage_manifest()))
+        assert mandatory, "the mandatory manifest must not be empty"
+        assert mandatory.isdisjoint(covered_tables(DISABLE)), (
+            "disable.sql must never disarm a mandatory table: "
+            f"{sorted(mandatory & set(covered_tables(DISABLE)))[:5]}"
+        )
+        assert set(covered_tables(ENABLE)) == set(disabled_tables(DISABLE)) | mandatory
         # The probe asserts FORCE as a per-table fact; an unpaired ENABLE
         # (owner bypasses policies) is precisely what that assertion is for.
         manifest = coverage_manifest()
@@ -199,20 +271,66 @@ class TestProbeTableSetMatchesTheArtifacts:
         # governance_audit_export_intents, mobile_push_attempts and
         # mobile_push_devices - for 204; the exclusion list stays 31, and the
         # reconcile generation carries their policies, so no enabled table is
-        # without one. The current count is pinned
+        # without one. The rls_policy_gap_close migration (20270109000001) then
+        # added the ExchangeCredentialRotation table's tenant_isolation policy -
+        # the credential *rotation* ledger, which is tenant-owned and had been
+        # left enabled-but-unpolicied by the earlier sweeps - for 205, with the
+        # exclusion list unchanged at 31 and enable.sql, disable.sql and
+        # rls_coverage.json regenerated together at that stamp. The current count is pinned
         # rather than derived because the pairing tests must detect disagreement
         # among enable.sql, disable.sql, rls_coverage.json and the stated count;
         # a pin that is stale by exactly one table is the signal that a migration
         # added a tenant table without anyone re-reading this file.
-        assert len(covered_tables(ENABLE)) == 204
+        # Unchanged by the mandatory class: those tables are still covered and still armed, they
+        # simply carry their own policy instead of the generic one and are withheld from disable.sql.
+        #
+        # 205 -> 211: the six tables whose protection lived only in SQL and had no Prisma model -
+        # account_order_size_limits, account_order_size_limit_update_intents,
+        # customer_deposit_address_issuances, customer_deposit_address_request_keys,
+        # institutional_risk_policy_update_intents and user_position_limit_update_intents - are now
+        # modelled in schema.prisma. Adding no DDL, the models only make the tables visible to the
+        # generator, which covers every table with a non-null tenant_id; it picked all six up on the
+        # next run and enable.sql, disable.sql and rls_coverage.json moved together at stamp
+        # 20270114000000. The exclusion list stays at 31, and no generic policy was added for the six:
+        # each already carries its own tenant rule in the migration that owns it, and a second, generic
+        # policy on the same table would leave "has this table got its mandatory policy?" unanswerable
+        # by inspection.
+        assert len(covered_tables(ENABLE)) == 211
+        assert len(mandatory_tables(coverage_manifest())) >= 8
         assert len(manifest_tables(coverage_manifest(), "excluded")) == 31
 
     def test_every_covered_table_has_a_policy_in_the_migration_history(self) -> None:
-        policies = migrated_tables(MIGRATION_SQL)
+        policies = migrated_tables(ALL_MIGRATION_SQL)
         for table in covered_tables(ENABLE):
             assert table in policies, f"{table} is enabled but has no policy"
-            assert "USING (tenant_id = wlct_current_tenant_id())" in policies[table]
-            assert "WITH CHECK (tenant_id = wlct_current_tenant_id())" in policies[table]
+            # Not "the policy is the generic one": a table may carry its own named rule instead (the
+            # batch-02 manifest class), and six more do since they were modelled. What must hold for
+            # every armed table is that both directions are pinned to the request tenant.
+            assert tenant_scoped(policies[table]), (
+                f"{table} is armed but its policy does not restrict USING and WITH CHECK to the "
+                f"request tenant: {policies[table]}"
+            )
+
+    def test_the_six_sql_only_tables_are_armed_and_policied(self) -> None:
+        """The tables that used to be protected by SQL alone are in the generated pair and stay policied.
+
+        These six were invisible to the generator while they had no Prisma model. Modelling them closed a
+        real hole: nothing in enable.sql armed them, so the RLS layer this file audits did not cover them
+        at all, and only the hand-written policies in their own migrations stood between tenants.
+        """
+        policies = migrated_tables(ALL_MIGRATION_SQL)
+        covered = set(covered_tables(ENABLE))
+        for table in (
+            "account_order_size_limits",
+            "account_order_size_limit_update_intents",
+            "customer_deposit_address_issuances",
+            "customer_deposit_address_request_keys",
+            "institutional_risk_policy_update_intents",
+            "user_position_limit_update_intents",
+        ):
+            assert table in covered, f"{table} is not armed by enable.sql"
+            assert table in policies, f"{table} is armed but no migration creates a policy for it"
+            assert tenant_scoped(policies[table]), f"{table}'s policy is not tenant-scoped"
 
     def test_platform_scoped_set_matches_the_migrations_exclusion_list(self) -> None:
         # Every generated migration restates the WHOLE exclusion list as of

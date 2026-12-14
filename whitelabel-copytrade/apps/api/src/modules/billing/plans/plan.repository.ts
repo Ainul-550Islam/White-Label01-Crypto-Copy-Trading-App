@@ -6,7 +6,62 @@
  */
 
 import { PrismaClient, Prisma } from '@prisma/client';
-import { Plan, PlanFilter, PlanSummary, CreatePlanRequest, UpdatePlanRequest } from './plan.types';
+import { Plan, PlanFilter, PlanSummary, CreatePlanRequest, UpdatePlanRequest, PlanTier, PlanStatus, BillingInterval } from './plan.types';
+import { jsonObject, jsonObjectInput } from '../../../infrastructure/prisma/json-input';
+
+const PLAN_INCLUDE = { features: true, limits: true } satisfies Prisma.PlanInclude;
+type PlanRow = Prisma.PlanGetPayload<{ include: typeof PLAN_INCLUDE }>;
+
+const PLAN_TIERS: readonly PlanTier[] = Object.values(PlanTier);
+const PLAN_STATUSES: readonly PlanStatus[] = Object.values(PlanStatus);
+const BILLING_INTERVALS: readonly BillingInterval[] = Object.values(BillingInterval);
+
+/**
+ * `plans.tier` / `plans.status` are Prisma enums whose members are the domain enum values. A value outside
+ * the domain enum is reported with the plan id rather than cast; the plan's tier decides what a tenant is
+ * entitled to.
+ */
+function readEnum<T extends string>(values: readonly T[], value: string, field: string, planId: string): T {
+  const match = values.find((candidate) => candidate === value);
+  if (match === undefined) {
+    throw new Error(`plan ${planId} stores ${field}=${JSON.stringify(value)}, which is not a known value`);
+  }
+  return match;
+}
+
+/** `plans.price` is a Json column holding `{ amount, currency, interval, trialDays? }`. */
+function readPlanPrice(value: unknown, planId: string): Plan['price'] {
+  const bag = jsonObject(value);
+  const amount = bag.amount;
+  const currency = bag.currency;
+  const interval = bag.interval;
+  if (typeof amount !== 'number' || !Number.isFinite(amount)) {
+    throw new Error(`plan ${planId} stores a price without a finite amount`);
+  }
+  if (typeof currency !== 'string' || currency.length === 0) {
+    throw new Error(`plan ${planId} stores a price without a currency`);
+  }
+  if (typeof interval !== 'string') {
+    throw new Error(`plan ${planId} stores a price without a billing interval`);
+  }
+  const price: Plan['price'] = {
+    amount,
+    currency,
+    interval: readEnum(BILLING_INTERVALS, interval, 'price.interval', planId),
+  };
+  if (typeof bag.trialDays === 'number' && Number.isFinite(bag.trialDays)) price.trialDays = bag.trialDays;
+  return price;
+}
+
+/** `plans.metadata` is a Json object of strings by contract; non-string values are dropped. */
+function readStringRecord(value: unknown): Record<string, string> {
+  const bag = jsonObject(value);
+  const record: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(bag)) {
+    if (typeof entry === 'string') record[key] = entry;
+  }
+  return record;
+}
 
 export class PlanRepository {
   constructor(private readonly prisma: PrismaClient) {}
@@ -17,10 +72,7 @@ export class PlanRepository {
         id,
         tenantId,
       },
-      include: {
-        features: true,
-        limits: true,
-      },
+      include: PLAN_INCLUDE,
     });
 
     if (!plan) {
@@ -36,10 +88,7 @@ export class PlanRepository {
         slug,
         tenantId,
       },
-      include: {
-        features: true,
-        limits: true,
-      },
+      include: PLAN_INCLUDE,
     });
 
     if (!plan) {
@@ -50,7 +99,7 @@ export class PlanRepository {
   }
 
   async findMany(filter: PlanFilter, tenantId: string): Promise<Plan[]> {
-    const where: any = { tenantId };
+    const where: Prisma.PlanWhereInput = { tenantId };
 
     if (filter.tier) {
       where.tier = filter.tier;
@@ -69,10 +118,7 @@ export class PlanRepository {
 
     const plans = await this.prisma.plan.findMany({
       where,
-      include: {
-        features: true,
-        limits: true,
-      },
+      include: PLAN_INCLUDE,
       orderBy: { createdAt: 'desc' },
     });
 
@@ -101,9 +147,9 @@ export class PlanRepository {
     return plans.map(plan => ({
       id: plan.id,
       name: plan.name,
-      tier: plan.tier as any,
-      status: plan.status as any,
-      price: plan.price as any,
+      tier: readEnum(PLAN_TIERS, plan.tier, 'tier', plan.id),
+      status: readEnum(PLAN_STATUSES, plan.status, 'status', plan.id),
+      price: readPlanPrice(plan.price, plan.id),
       featureCount: plan._count.features,
       limitCount: plan._count.limits,
     }));
@@ -117,9 +163,9 @@ export class PlanRepository {
         slug: data.slug,
         description: data.description,
         tier: data.tier,
-        status: 'active',
-        price: data.price as any,
-        metadata: data.metadata || {},
+        status: PlanStatus.ACTIVE,
+        price: jsonObjectInput(data.price),
+        metadata: jsonObjectInput(data.metadata),
         createdBy,
         updatedBy: createdBy,
         features: {
@@ -143,10 +189,7 @@ export class PlanRepository {
           })),
         },
       },
-      include: {
-        features: true,
-        limits: true,
-      },
+      include: PLAN_INCLUDE,
     });
 
     return this.mapToDomain(plan);
@@ -200,10 +243,7 @@ export class PlanRepository {
             }
           : {}),
       },
-      include: {
-        features: true,
-        limits: true,
-      },
+      include: PLAN_INCLUDE,
     });
 
     return this.mapToDomain(plan);
@@ -226,19 +266,34 @@ export class PlanRepository {
     });
   }
 
-  private mapToDomain(plan: any): Plan {
+  private mapToDomain(plan: PlanRow): Plan {
     return {
       id: plan.id,
-      tenantId: plan.tenantId,
+      // `plans.tenant_id` is nullable: a null row is the platform catalogue, keyed by the empty tenant.
+      tenantId: plan.tenantId ?? '',
       name: plan.name,
       slug: plan.slug,
-      description: plan.description,
-      tier: plan.tier,
-      status: plan.status,
-      price: plan.price,
-      features: plan.features || [],
-      limits: plan.limits || [],
-      metadata: plan.metadata || {},
+      description: plan.description ?? '',
+      tier: readEnum(PLAN_TIERS, plan.tier, 'tier', plan.id),
+      status: readEnum(PLAN_STATUSES, plan.status, 'status', plan.id),
+      price: readPlanPrice(plan.price, plan.id),
+      features: plan.features.map((feature) => ({
+        key: feature.key,
+        name: feature.name,
+        description: feature.description,
+        enabled: feature.enabled,
+        ...(feature.limit !== null ? { limit: feature.limit } : {}),
+        ...(feature.unit !== null ? { unit: feature.unit } : {}),
+      })),
+      limits: plan.limits.map((limit) => ({
+        key: limit.key,
+        name: limit.name,
+        description: limit.description,
+        value: limit.value,
+        unit: limit.unit,
+        hardLimit: limit.hardLimit,
+      })),
+      metadata: readStringRecord(plan.metadata),
       createdAt: plan.createdAt,
       updatedAt: plan.updatedAt,
       createdBy: plan.createdBy,

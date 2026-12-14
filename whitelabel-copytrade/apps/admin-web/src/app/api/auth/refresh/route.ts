@@ -35,7 +35,10 @@ export async function POST(request: Request): Promise<NextResponse> {
   const deviceId = await getDeviceId();
 
   if (!refreshToken || !deviceId) {
-    await clearSession();
+    // No blind `clearSession()` here: this is the same race the customer web app had fixed in its own
+    // refresh route. A refresh attempt that began before a login completed finds no token, and deleting
+    // the jar at that moment deletes the session the login just wrote. Nothing found means nothing to
+    // clear.
     return NextResponse.json(
       { success: false, error: { code: 'UNAUTHORIZED', message: 'No active session.' } },
       { status: 401 },
@@ -53,7 +56,11 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     return NextResponse.json({ success: true, data: { refreshed: true } });
   } catch (error) {
-    await clearSession();
+    // Compare-and-clear: only drop the cookies if they still hold the token this attempt used. A login
+    // that completed while the upstream call was in flight has replaced them with a valid session.
+    if ((await getRefreshToken()) === refreshToken) {
+      await clearSession();
+    }
 
     const status = error instanceof ApiError ? error.status : 401;
 

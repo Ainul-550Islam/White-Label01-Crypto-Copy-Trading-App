@@ -12,7 +12,10 @@ import type {
   ProviderCapabilities,
 } from './payment-provider.interface';
 import type { NormalizedPaymentResult, PaymentAmount } from './payment.types';
-import type { NormalizedWebhookEvent, WebhookEventCategory } from './webhook.types';
+import { WebhookEventCategory } from './webhook.types';
+import type { NormalizedWebhookEvent } from './webhook.types';
+import { BillingInterval } from '@wlct/shared-types';
+import type Stripe from 'stripe';
 import { PaymentConfigService, STRIPE_API_VERSION } from './payment.config';
 import { Decimal } from '../../../common/decimal-string';
 import { AppException } from '../../../common/errors/app.exception';
@@ -31,6 +34,100 @@ import { ErrorCode } from '@wlct/shared-types';
  * Never stores raw card numbers, CVV, or secrets in logs.
  * Never exposes provider secrets through API responses.
  */
+
+/**
+ * The subset of a Stripe Checkout Session / PaymentIntent that this adapter reads.
+ *
+ * Stripe returns both resource kinds from the same retrieval path, so the adapter narrows them into one
+ * view instead of reaching for `any`: every field below exists on at least one of the two resources, and
+ * nothing outside this list is trusted. Anything a webhook delivers is narrowed with {@link readStripeEvent}
+ * before it is read at all.
+ */
+interface StripeObjectView {
+  id: string;
+  object?: string;
+  status?: string | null;
+  amount?: number | null;
+  amount_total?: number | null;
+  currency?: string | null;
+  created?: number;
+  url?: string | null;
+  payment_intent?: string | { id?: string } | null;
+  customer?: string | { id?: string } | null;
+  client_reference_id?: string | null;
+  success_url?: string | null;
+  cancel_url?: string | null;
+  metadata?: Record<string, string | undefined> | null;
+  refunded?: boolean;
+  payment_status?: string | null;
+}
+
+/** A Stripe event envelope, narrowed to the envelope and object fields the adapter reads. */
+interface StripeEventView {
+  id: string;
+  type: string;
+  created?: number;
+  data?: { object?: StripeObjectView };
+}
+
+const STRIPE_SECRET_FIELDS = ['client_secret', 'card', 'source', 'payment_method'] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Expand a Stripe id-or-expanded-object field into its id, or `undefined` when Stripe sent neither. */
+function providerId(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    return value.length > 0 ? value : undefined;
+  }
+  if (isRecord(value) && typeof value.id === 'string' && value.id.length > 0) {
+    return value.id;
+  }
+  return undefined;
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/** Narrow one Stripe resource (session, payment intent, or an event's `data.object`) into a view. */
+function readStripeObject(value: unknown): StripeObjectView | undefined {
+  if (!isRecord(value) || typeof value.id !== 'string') {
+    return undefined;
+  }
+  return value as unknown as StripeObjectView;
+}
+
+/**
+ * Narrow a webhook payload into an event envelope.
+ *
+ * The payload arrives as `unknown` from the raw request body, so the id and type are checked rather than
+ * assumed - a malformed body must fail as a validation error, not as a `TypeError` on `rawEvent.data.object`.
+ */
+function readStripeEvent(value: unknown): StripeEventView {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.type !== 'string') {
+    throw new AppException({
+      code: ErrorCode.VALIDATION_ERROR,
+      message: 'Invalid Stripe event structure',
+    });
+  }
+  const data = isRecord(value.data) ? value.data : undefined;
+  return {
+    id: value.id,
+    type: value.type,
+    created: typeof value.created === 'number' ? value.created : undefined,
+    data: data === undefined ? undefined : { object: readStripeObject(data.object) },
+  };
+}
+
+/** Map a stored/provider interval string onto the canonical enum, rejecting anything unrecognized. */
+function toBillingInterval(value: unknown): BillingInterval | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  return Object.values(BillingInterval).find((interval) => interval === value);
+}
 
 @Injectable()
 export class StripeAdapter implements IPaymentProvider {
@@ -58,7 +155,7 @@ export class StripeAdapter implements IPaymentProvider {
 
     // Use dynamic import to avoid hard dependency if stripe not installed
     // In production, stripe SDK should be installed: npm install stripe
-    let stripe: any;
+    let stripe: InstanceType<typeof Stripe>;
     try {
       const Stripe = await this.loadStripeSdk();
       stripe = new Stripe(stripeSecretKey, {
@@ -76,7 +173,7 @@ export class StripeAdapter implements IPaymentProvider {
 
     try {
       // input.price comes from the canonical billing plan catalog and has been exactly scaled above.
-      const sessionParams: any = {
+      const sessionParams: Stripe.Checkout.SessionCreateParams = {
         payment_method_types: ['card'],
         line_items: [
           {
@@ -121,18 +218,29 @@ export class StripeAdapter implements IPaymentProvider {
         idempotencyKey: input.idempotencyKey,
       });
 
+      if (session.url === null) {
+        throw new AppException({
+          code: ErrorCode.SERVICE_UNAVAILABLE,
+          message: 'Stripe returned a checkout session without a hosted URL',
+          context: { provider: PaymentProvider.STRIPE, planId: input.planId },
+        });
+      }
+
       this.logger.log(`Stripe checkout session created: ${session.id} for tenant ${input.tenantId}, plan ${input.planCode}`);
 
       return {
         providerCheckoutId: session.id,
         providerSessionId: session.id,
-        providerPaymentId: session.payment_intent as string || session.id,
-        providerCustomerId: (session.customer as string) || undefined,
+        providerPaymentId: providerId(session.payment_intent) ?? session.id,
+        providerCustomerId: providerId(session.customer),
         checkoutUrl: session.url,
         expiresAt: session.expires_at ? new Date(session.expires_at * 1000) : undefined,
         rawResponse: this.sanitizeRawResponse(session),
       };
     } catch (error) {
+      if (error instanceof AppException) {
+        throw error;
+      }
       this.logger.error(`Stripe checkout creation failed for tenant ${input.tenantId}: ${(error as Error).message}`);
       throw new AppException({
         code: ErrorCode.SERVICE_UNAVAILABLE,
@@ -144,13 +252,13 @@ export class StripeAdapter implements IPaymentProvider {
 
   async retrievePayment(input: RetrievePaymentInput): Promise<NormalizedPaymentResult> {
     const stripeSecretKey = this.config.getStripeSecretKey();
-    let stripe: any;
+    let stripe: InstanceType<typeof Stripe>;
     try {
       const Stripe = await this.loadStripeSdk();
       stripe = new Stripe(stripeSecretKey, {
         apiVersion: this.config.stripe?.apiVersion || STRIPE_API_VERSION,
       });
-    } catch (error) {
+    } catch {
       throw new AppException({
         code: ErrorCode.SERVICE_UNAVAILABLE,
         message: 'Stripe SDK not available',
@@ -158,19 +266,25 @@ export class StripeAdapter implements IPaymentProvider {
     }
 
     try {
-      let stripeObject: any;
-      let objectType: 'session' | 'payment_intent' | 'invoice' = 'session';
+      let stripeObject: StripeObjectView;
+      let objectType: 'session' | 'payment_intent' = 'session';
 
-      if (input.providerSessionId || input.providerCheckoutId) {
-        const sessionId = input.providerSessionId || input.providerCheckoutId!;
-        stripeObject = await stripe.checkout.sessions.retrieve(sessionId);
+      const checkoutId = input.providerSessionId ?? input.providerCheckoutId;
+
+      if (checkoutId !== undefined) {
+        const session = await stripe.checkout.sessions.retrieve(checkoutId);
+        stripeObject = readStripeObject(session) ?? { id: session.id };
         objectType = 'session';
-      } else if (input.providerPaymentId) {
+      } else if (input.providerPaymentId !== undefined) {
+        const paymentId = input.providerPaymentId;
         try {
-          stripeObject = await stripe.paymentIntents.retrieve(input.providerPaymentId);
+          const intent = await stripe.paymentIntents.retrieve(paymentId);
+          stripeObject = readStripeObject(intent) ?? { id: intent.id };
           objectType = 'payment_intent';
         } catch {
-          stripeObject = await stripe.checkout.sessions.retrieve(input.providerPaymentId);
+          // Not a PaymentIntent id - Stripe checkouts are retrieved by session id, so fall back to one.
+          const session = await stripe.checkout.sessions.retrieve(paymentId);
+          stripeObject = readStripeObject(session) ?? { id: session.id };
           objectType = 'session';
         }
       } else {
@@ -198,7 +312,7 @@ export class StripeAdapter implements IPaymentProvider {
       const webhookSecret = this.config.getStripeWebhookSecret();
       const rawBody = typeof input.rawBody === 'string' ? input.rawBody : input.rawBody.toString('utf8');
 
-      let stripe: any;
+      let stripe: InstanceType<typeof Stripe>;
       try {
         const Stripe = await this.loadStripeSdk();
         stripe = new Stripe(this.config.getStripeSecretKey(), {
@@ -229,15 +343,7 @@ export class StripeAdapter implements IPaymentProvider {
   }
 
   async normalizeWebhookEvent(input: NormalizeEventInput): Promise<NormalizedWebhookEvent> {
-    const rawEvent = input.rawEvent as any;
-
-    if (!rawEvent || !rawEvent.id || !rawEvent.type) {
-      throw new AppException({
-        code: ErrorCode.VALIDATION_ERROR,
-        message: 'Invalid Stripe event structure',
-      });
-    }
-
+    const rawEvent = readStripeEvent(input.rawEvent);
     const eventObject = rawEvent.data?.object;
     const eventCategory = this.mapStripeEventToCategory(rawEvent.type);
     const paymentStatus = this.mapStripeEventToPaymentStatus(rawEvent.type, eventObject);
@@ -245,8 +351,8 @@ export class StripeAdapter implements IPaymentProvider {
     const amount = amountTotal === null || amountTotal === undefined
       ? undefined
       : {
-          amount: stripeMinorUnitsToDecimalString(amountTotal, eventObject.currency),
-          currency: normalizeStripeCurrency(eventObject.currency),
+          amount: stripeMinorUnitsToDecimalString(amountTotal, eventObject?.currency),
+          currency: normalizeStripeCurrency(eventObject?.currency),
           amountInSmallestUnit: stripeMinorUnitNumber(amountTotal),
         };
 
@@ -256,25 +362,25 @@ export class StripeAdapter implements IPaymentProvider {
       eventType: rawEvent.type,
       eventCategory,
       paymentStatus,
-      providerPaymentId: eventObject?.payment_intent || eventObject?.id,
+      providerPaymentId: providerId(eventObject?.payment_intent) ?? eventObject?.id,
       providerCheckoutId: eventObject?.id,
       providerSessionId: rawEvent.type.includes('checkout') ? eventObject?.id : undefined,
       amount,
       metadata: {
-        tenantId: rawEvent.data?.object?.metadata?.tenantId,
-        planId: rawEvent.data?.object?.metadata?.planId,
-        subscriptionId: rawEvent.data?.object?.metadata?.subscriptionId,
-        idempotencyKey: rawEvent.data?.object?.metadata?.idempotencyKey,
+        tenantId: eventObject?.metadata?.tenantId,
+        planId: eventObject?.metadata?.planId,
+        subscriptionId: eventObject?.metadata?.subscriptionId,
+        idempotencyKey: eventObject?.metadata?.idempotencyKey,
       },
       rawEvent: this.sanitizeRawResponse(rawEvent),
       receivedAt: new Date(),
-      providerCreatedAt: typeof rawEvent.created === 'number' && Number.isSafeInteger(rawEvent.created)
+      providerCreatedAt: rawEvent.created !== undefined && Number.isSafeInteger(rawEvent.created)
         ? new Date(rawEvent.created * 1000)
         : null,
     };
   }
 
-  mapProviderStatusToInternalStatus(providerStatus: string): PaymentStatus {
+  mapProviderStatusToInternalStatus(providerStatus: string | null | undefined): PaymentStatus {
     const statusMap: Record<string, PaymentStatus> = {
       'open': PaymentStatus.PENDING,
       'complete': PaymentStatus.SUCCEEDED,
@@ -291,10 +397,11 @@ export class StripeAdapter implements IPaymentProvider {
       'partially_refunded': PaymentStatus.PARTIALLY_REFUNDED,
     };
 
-    return statusMap[providerStatus?.toLowerCase()] || PaymentStatus.UNKNOWN;
+    const key = providerStatus?.toLowerCase();
+    return (key === undefined ? undefined : statusMap[key]) ?? PaymentStatus.UNKNOWN;
   }
 
-  mapProviderStatusToTransactionState(providerStatus: string): TransactionState {
+  mapProviderStatusToTransactionState(providerStatus: string | null | undefined): TransactionState {
     const stateMap: Record<string, TransactionState> = {
       'open': TransactionState.INITIALIZED,
       'complete': TransactionState.CAPTURED,
@@ -311,7 +418,8 @@ export class StripeAdapter implements IPaymentProvider {
       'partially_refunded': TransactionState.REFUNDED,
     };
 
-    return stateMap[providerStatus?.toLowerCase()] || TransactionState.FAILED;
+    const key = providerStatus?.toLowerCase();
+    return (key === undefined ? undefined : stateMap[key]) ?? TransactionState.FAILED;
   }
 
   private validateCheckoutInput(input: CreateCheckoutInput): void {
@@ -366,24 +474,24 @@ export class StripeAdapter implements IPaymentProvider {
 
   private mapStripeEventToCategory(eventType: string): WebhookEventCategory {
     if (eventType.includes('checkout.session.completed') || eventType.includes('payment_intent.succeeded')) {
-      return 'PAYMENT_SUCCEEDED' as WebhookEventCategory;
+      return WebhookEventCategory.PAYMENT_SUCCEEDED;
     }
     if (eventType.includes('checkout.session.expired') || eventType.includes('payment_intent.payment_failed')) {
-      return 'PAYMENT_FAILED' as WebhookEventCategory;
+      return WebhookEventCategory.PAYMENT_FAILED;
     }
     if (eventType.includes('charge.refunded')) {
-      return 'PAYMENT_REFUNDED' as WebhookEventCategory;
+      return WebhookEventCategory.PAYMENT_REFUNDED;
     }
     if (eventType.includes('checkout.session.async_payment_succeeded')) {
-      return 'PAYMENT_SUCCEEDED' as WebhookEventCategory;
+      return WebhookEventCategory.PAYMENT_SUCCEEDED;
     }
     if (eventType.includes('checkout.session.async_payment_failed')) {
-      return 'PAYMENT_FAILED' as WebhookEventCategory;
+      return WebhookEventCategory.PAYMENT_FAILED;
     }
-    return 'PAYMENT_PENDING' as WebhookEventCategory;
+    return WebhookEventCategory.PAYMENT_PENDING;
   }
 
-  private mapStripeEventToPaymentStatus(eventType: string, object: any): PaymentStatus {
+  private mapStripeEventToPaymentStatus(eventType: string, object: StripeObjectView | undefined): PaymentStatus {
     if (eventType === 'checkout.session.completed') {
       const paymentStatus = object?.payment_status;
       if (paymentStatus === 'paid' || paymentStatus === 'no_payment_required') {
@@ -409,7 +517,10 @@ export class StripeAdapter implements IPaymentProvider {
     return PaymentStatus.PENDING;
   }
 
-  private normalizeStripeObjectToPaymentResult(stripeObject: any, objectType: string): NormalizedPaymentResult {
+  private normalizeStripeObjectToPaymentResult(
+    stripeObject: StripeObjectView,
+    objectType: 'session' | 'payment_intent',
+  ): NormalizedPaymentResult {
     const isSession = objectType === 'session';
     const amountTotal = isSession ? stripeObject.amount_total : stripeObject.amount;
     const currency = normalizeStripeCurrency(stripeObject.currency);
@@ -436,10 +547,10 @@ export class StripeAdapter implements IPaymentProvider {
       amount,
       providerReference: {
         provider: PaymentProvider.STRIPE,
-        providerPaymentId: isSession ? (stripeObject.payment_intent as string) || stripeObject.id : stripeObject.id,
+        providerPaymentId: isSession ? providerId(stripeObject.payment_intent) ?? stripeObject.id : stripeObject.id,
         providerCheckoutId: isSession ? stripeObject.id : null,
         providerSessionId: isSession ? stripeObject.id : null,
-        providerCustomerId: (stripeObject.customer as string) || undefined,
+        providerCustomerId: providerId(stripeObject.customer),
         checkoutUrl: isSession ? stripeObject.url : null,
       },
       references: {
@@ -452,25 +563,24 @@ export class StripeAdapter implements IPaymentProvider {
       },
       metadata: {
         planCode: stripeObject.metadata?.planCode,
-        billingInterval: stripeObject.metadata?.billingInterval as any,
-        successUrl: stripeObject.success_url,
-        cancelUrl: stripeObject.cancel_url,
+        billingInterval: toBillingInterval(stripeObject.metadata?.billingInterval),
+        successUrl: optionalString(stripeObject.success_url),
+        cancelUrl: optionalString(stripeObject.cancel_url),
       },
       paymentMethod: PaymentMethodType.CARD,
-      createdAt: new Date(stripeObject.created * 1000).toISOString(),
+      createdAt: new Date((stripeObject.created ?? 0) * 1000).toISOString(),
       updatedAt: new Date().toISOString(),
-      rawProviderStatus: stripeObject.status,
+      rawProviderStatus: stripeObject.status ?? undefined,
     };
   }
 
-  private sanitizeRawResponse(response: any): any {
-    if (!response) return null;
+  private sanitizeRawResponse(response: unknown): Record<string, unknown> | null {
+    if (!isRecord(response)) return null;
     // Never include secrets, card numbers, etc
-    const sanitized = { ...response };
-    delete sanitized.client_secret;
-    delete sanitized.card;
-    delete sanitized.source;
-    delete sanitized.payment_method;
+    const sanitized: Record<string, unknown> = Object.assign({}, response);
+    for (const field of STRIPE_SECRET_FIELDS) {
+      delete sanitized[field];
+    }
     return sanitized;
   }
 

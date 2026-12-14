@@ -1,12 +1,19 @@
 // # Responsibility: persist payment records and provider metadata through the repository boundary.
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import type { Payment, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../infrastructure/prisma/prisma.service';
+import { jsonInput } from '../../../infrastructure/prisma/json-input';
 import { OutboxService } from '../../../infrastructure/outbox/outbox.service';
 import type { PaymentRecord, PaymentFilter, PaymentCreationInput, PaymentUpdateInput } from './payment.types';
-import { PaymentProvider, PaymentStatus } from './payment.types';
+import {
+  PaymentMethodType,
+  PaymentProvider,
+  PaymentStatus,
+  TransactionState,
+} from './payment.types';
 import { AppException } from '../../../common/errors/app.exception';
-import { ErrorCode } from '@wlct/shared-types';
+import { BillingInterval, ErrorCode } from '@wlct/shared-types';
 
 /**
  * The Payment model has columns for the provider ids, status, amount and
@@ -39,6 +46,23 @@ export interface PaymentProviderLinks {
   invoiceUrl?: string | null;
 }
 
+/**
+ * Narrows a stored string column to its string enum. The Payment columns are
+ * VarChar, so a row written by an older build (or by hand) can hold a value this
+ * build does not know; read it as `fallback` instead of casting it into the
+ * domain type and letting an unknown state travel through billing logic.
+ */
+function enumValue<T extends string>(known: readonly T[], value: string | null, fallback: T): T {
+  if (value !== null && (known as readonly string[]).includes(value)) return value as T;
+  return fallback;
+}
+
+/** Same narrowing for the optional domain fields: unset or unknown both read as `null`. */
+function optionalEnumValue<T extends string>(known: readonly T[], value: string | null): T | null {
+  if (value === null || !(known as readonly string[]).includes(value)) return null;
+  return value as T;
+}
+
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : {};
 }
@@ -55,7 +79,7 @@ function isoOrNull(value: Date | string | null | undefined): string | null | und
  */
 export function buildPaymentMetadata(
   existing: unknown,
-  userMetadata: Record<string, unknown> | null | undefined,
+  userMetadata: object | null | undefined,
   extras: PaymentRecordExtras,
 ): Record<string, unknown> {
   const current = asObject(existing);
@@ -105,7 +129,7 @@ export class PaymentRepository {
   async create(input: PaymentCreationInput): Promise<PaymentRecord> {
     try {
       // Try to use Payment model if exists in Prisma schema
-      const payment = await (this.prisma as any).payment?.create({
+      const payment = await this.prisma.payment?.create({
         data: {
           id: this.generateId(),
           tenantId: input.tenantId,
@@ -119,25 +143,29 @@ export class PaymentRepository {
           providerCheckoutId: input.providerReference?.providerCheckoutId || null,
           providerSessionId: input.providerReference?.providerSessionId || null,
           providerInvoiceId: input.providerReference?.providerInvoiceId || null,
-          providerReference: buildProviderReference(null, {
-            providerCustomerId: input.providerReference?.providerCustomerId || null,
-            checkoutUrl: input.providerReference?.checkoutUrl || null,
-            invoiceUrl: input.providerReference?.invoiceUrl || null,
-          }) as any,
+          providerReference: jsonInput(
+            buildProviderReference(null, {
+              providerCustomerId: input.providerReference?.providerCustomerId || null,
+              checkoutUrl: input.providerReference?.checkoutUrl || null,
+              invoiceUrl: input.providerReference?.invoiceUrl || null,
+            }),
+          ),
           idempotencyKey: input.idempotencyKey,
           orderId: input.references.orderId || null,
-          metadata: buildPaymentMetadata(null, input.metadata as any, {
-            userId: input.references.userId || null,
-            transactionState: 'INITIALIZED',
-            amountInSmallestUnit: input.amount.amountInSmallestUnit,
-            externalCustomerId: input.references.externalCustomerId || null,
-            externalSubscriptionId: input.references.externalSubscriptionId || null,
-            planCode: input.metadata.planCode || null,
-            planName: input.metadata.planName || null,
-            billingInterval: input.metadata.billingInterval || null,
-            seats: input.metadata.seats || null,
-            expiresAt: isoOrNull(input.expiresAt || null),
-          }) as any,
+          metadata: jsonInput(
+            buildPaymentMetadata(null, input.metadata, {
+              userId: input.references.userId || null,
+              transactionState: 'INITIALIZED',
+              amountInSmallestUnit: input.amount.amountInSmallestUnit,
+              externalCustomerId: input.references.externalCustomerId || null,
+              externalSubscriptionId: input.references.externalSubscriptionId || null,
+              planCode: input.metadata.planCode || null,
+              planName: input.metadata.planName || null,
+              billingInterval: input.metadata.billingInterval || null,
+              seats: input.metadata.seats || null,
+              expiresAt: isoOrNull(input.expiresAt || null),
+            }),
+          ),
         },
       });
 
@@ -166,7 +194,7 @@ export class PaymentRepository {
   }
 
   async findById(id: string): Promise<PaymentRecord | null> {
-    const payment = await (this.prisma as any).payment?.findUnique({
+    const payment = await this.prisma.payment?.findUnique({
       where: { id },
     });
     if (payment) {
@@ -176,7 +204,7 @@ export class PaymentRepository {
   }
 
   async findByIdempotencyKey(idempotencyKey: string, tenantId: string): Promise<PaymentRecord | null> {
-    const payment = await (this.prisma as any).payment?.findFirst({
+    const payment = await this.prisma.payment?.findFirst({
       where: { idempotencyKey, tenantId },
       orderBy: { createdAt: 'desc' },
     });
@@ -187,7 +215,7 @@ export class PaymentRepository {
   }
 
   async findByProviderPaymentId(providerPaymentId: string, provider: PaymentProvider): Promise<PaymentRecord | null> {
-    const payment = await (this.prisma as any).payment?.findFirst({
+    const payment = await this.prisma.payment?.findFirst({
       where: { providerPaymentId, provider },
     });
     if (payment) {
@@ -197,7 +225,7 @@ export class PaymentRepository {
   }
 
   async findByProviderCheckoutId(providerCheckoutId: string, provider: PaymentProvider): Promise<PaymentRecord | null> {
-    const payment = await (this.prisma as any).payment?.findFirst({
+    const payment = await this.prisma.payment?.findFirst({
       where: { providerCheckoutId, provider },
     });
     if (payment) {
@@ -207,7 +235,7 @@ export class PaymentRepository {
   }
 
   async findByOrderId(orderId: string): Promise<PaymentRecord | null> {
-    const payment = await (this.prisma as any).payment?.findFirst({
+    const payment = await this.prisma.payment?.findFirst({
       where: { orderId },
     });
     if (payment) {
@@ -217,7 +245,7 @@ export class PaymentRepository {
   }
 
   async list(filter: PaymentFilter): Promise<PaymentRecord[]> {
-    const where: any = {};
+    const where: Prisma.PaymentWhereInput = {};
 
     if (filter.tenantId) where.tenantId = filter.tenantId;
     if (filter.planId) where.planId = filter.planId;
@@ -230,19 +258,20 @@ export class PaymentRepository {
     if (filter.providerPaymentId) where.providerPaymentId = filter.providerPaymentId;
 
     if (filter.fromDate || filter.toDate) {
-      where.createdAt = {};
-      if (filter.fromDate) where.createdAt.gte = filter.fromDate;
-      if (filter.toDate) where.createdAt.lte = filter.toDate;
+      where.createdAt = {
+        ...(filter.fromDate ? { gte: filter.fromDate } : {}),
+        ...(filter.toDate ? { lte: filter.toDate } : {}),
+      };
     }
 
-    const payments = await (this.prisma as any).payment?.findMany({
+    const payments = await this.prisma.payment?.findMany({
       where,
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
 
     if (payments) {
-      return payments.map((p: any) => this.mapToPaymentRecord(p));
+      return payments.map((payment) => this.mapToPaymentRecord(payment));
     }
     return [];
   }
@@ -251,15 +280,14 @@ export class PaymentRepository {
     try {
       const owner = tenantId
         ? { tenantId }
-        : await (this.prisma as any).payment?.findUnique({ where: { id }, select: { tenantId: true } });
+        : await this.prisma.payment?.findUnique({ where: { id }, select: { tenantId: true } });
       if (!owner?.tenantId) throw new AppException({ code: ErrorCode.NOT_FOUND, message: 'Payment not found' });
 
       return await this.prisma.withTenantRls(owner.tenantId, async (tx) => {
-        const paymentStore = tx as any;
-        const existing = await paymentStore.payment.findFirst({ where: { id, tenantId: owner.tenantId } });
+        const existing = await tx.payment.findFirst({ where: { id, tenantId: owner.tenantId } });
         if (!existing) throw new AppException({ code: ErrorCode.NOT_FOUND, message: 'Payment not found' });
 
-        const updateData: any = {};
+        const updateData: Prisma.PaymentUpdateInput = {};
         if (input.status) updateData.status = input.status;
         if (input.paidAt !== undefined) updateData.paidAt = input.paidAt;
         if (input.failedAt !== undefined) updateData.failedAt = input.failedAt;
@@ -286,12 +314,12 @@ export class PaymentRepository {
         const touchesJson = Object.keys(links).length > 0 || Object.keys(extras).length > 0 || Boolean(input.metadata);
         if (touchesJson) {
           if (Object.keys(links).length > 0) {
-            updateData.providerReference = buildProviderReference(existing.providerReference, links);
+            updateData.providerReference = jsonInput(buildProviderReference(existing.providerReference, links));
           }
-          updateData.metadata = buildPaymentMetadata(existing.metadata, (input.metadata as any) ?? null, extras);
+          updateData.metadata = jsonInput(buildPaymentMetadata(existing.metadata, input.metadata ?? null, extras));
         }
 
-        const payment = await paymentStore.payment.update({ where: { id }, data: updateData });
+        const payment = await tx.payment.update({ where: { id }, data: updateData });
         const eventType =
           input.status === PaymentStatus.SUCCEEDED && existing.status !== PaymentStatus.SUCCEEDED
             ? 'payment.succeeded'
@@ -342,13 +370,13 @@ export class PaymentRepository {
 
     // Set timestamp based on status
     const now = new Date();
-    if (status === 'SUCCEEDED' as any) {
+    if (status === PaymentStatus.SUCCEEDED) {
       updateInput.paidAt = now;
-    } else if (status === 'FAILED' as any) {
+    } else if (status === PaymentStatus.FAILED) {
       updateInput.failedAt = now;
-    } else if (status === 'CANCELLED' as any) {
+    } else if (status === PaymentStatus.CANCELLED) {
       updateInput.cancelledAt = now;
-    } else if (status === 'REFUNDED' as any) {
+    } else if (status === PaymentStatus.REFUNDED) {
       updateInput.refundedAt = now;
     }
 
@@ -356,7 +384,7 @@ export class PaymentRepository {
   }
 
   async findLatestByTenantAndPlan(tenantId: string, planId: string): Promise<PaymentRecord | null> {
-    const payment = await (this.prisma as any).payment?.findFirst({
+    const payment = await this.prisma.payment?.findFirst({
       where: { tenantId, planId },
       orderBy: { createdAt: 'desc' },
     });
@@ -367,27 +395,38 @@ export class PaymentRepository {
   }
 
   async countByTenant(tenantId: string): Promise<number> {
-    const count = await (this.prisma as any).payment?.count({
+    const count = await this.prisma.payment?.count({
       where: { tenantId },
     });
     return count || 0;
   }
 
-  private mapToPaymentRecord(prismaPayment: any): PaymentRecord {
-    const metadata = asObject(prismaPayment.metadata);
+  /**
+   * Row -> domain record. The columns that the Payment model does not have live
+   * in JSON bags: record fields in `metadata._payment` and the provider links in
+   * `providerReference`. Every VarChar enum column is narrowed through
+   * `enumValue`, so an unknown stored status reads as `UNKNOWN` instead of
+   * flowing into billing logic as a cast.
+   */
+  private mapToPaymentRecord(prismaPayment: Payment): PaymentRecord {
+    // Copied, not mutated: stripping the extras bag from the column object would edit the row.
+    const metadata = { ...asObject(prismaPayment.metadata) };
     const extras = asObject(metadata[PAYMENT_RECORD_METADATA_KEY]);
     delete metadata[PAYMENT_RECORD_METADATA_KEY];
     const links = asObject(prismaPayment.providerReference);
     const text = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
+    const expiresAtRaw = text(extras.expiresAt);
     return {
       id: prismaPayment.id,
       tenantId: prismaPayment.tenantId,
-      planId: prismaPayment.planId,
+      // The schema keeps plan_id nullable; create() always writes it, so an
+      // unset value is a legacy row and reads as the empty plan id.
+      planId: prismaPayment.planId ?? '',
       subscriptionId: prismaPayment.subscriptionId || null,
-      userId: text(extras.userId) as any,
-      provider: prismaPayment.provider as PaymentProvider,
-      status: prismaPayment.status as any,
-      transactionState: (text(extras.transactionState) ?? 'INITIALIZED') as any,
+      userId: text(extras.userId),
+      provider: enumValue(Object.values(PaymentProvider), prismaPayment.provider, PaymentProvider.NONE),
+      status: enumValue(Object.values(PaymentStatus), prismaPayment.status, PaymentStatus.UNKNOWN),
+      transactionState: enumValue(Object.values(TransactionState), text(extras.transactionState), TransactionState.INITIALIZED),
       currency: prismaPayment.currency,
       amount: prismaPayment.amount,
       amountInSmallestUnit: typeof extras.amountInSmallestUnit === 'number' ? extras.amountInSmallestUnit : 0,
@@ -402,10 +441,10 @@ export class PaymentRepository {
       orderId: prismaPayment.orderId || null,
       externalCustomerId: text(extras.externalCustomerId),
       externalSubscriptionId: text(extras.externalSubscriptionId),
-      paymentMethod: text(extras.paymentMethod) as any,
+      paymentMethod: optionalEnumValue(Object.values(PaymentMethodType), text(extras.paymentMethod)),
       planCode: text(extras.planCode),
       planName: text(extras.planName),
-      billingInterval: text(extras.billingInterval) as any,
+      billingInterval: optionalEnumValue(Object.values(BillingInterval), text(extras.billingInterval)),
       seats: typeof extras.seats === 'number' ? extras.seats : null,
       failureReason: prismaPayment.failureReason || null,
       failureCode: prismaPayment.failureCode || null,
@@ -415,7 +454,7 @@ export class PaymentRepository {
       failedAt: prismaPayment.failedAt || null,
       cancelledAt: prismaPayment.cancelledAt || null,
       refundedAt: prismaPayment.refundedAt || null,
-      expiresAt: text(extras.expiresAt) ? new Date(extras.expiresAt as string) : null,
+      expiresAt: expiresAtRaw === null ? null : new Date(expiresAtRaw),
       createdAt: prismaPayment.createdAt,
       updatedAt: prismaPayment.updatedAt,
     };

@@ -132,9 +132,16 @@ export class GlobalExceptionFilter implements ExceptionFilter {
           ? raw
           : ((raw as { message?: string | string[] }).message ?? exception.message);
 
+      // A guard that raises a bare Nest exception can still name its own code, and that name is the
+      // machine-readable half of the contract: `StepUpGuard` refuses with STEP_UP_REQUIRED, which a
+      // client has to tell apart from "you lack the permission" without parsing prose. Deriving the
+      // code from the status alone threw that name away and answered FORBIDDEN for both.
+      const named =
+        typeof raw === 'object' && raw !== null ? (raw as { code?: unknown }).code : undefined;
+
       return {
         statusCode: status,
-        code: this.mapStatusToCode(status),
+        code: typeof named === 'string' && named !== '' ? named : this.mapStatusToCode(status),
         message: Array.isArray(message) ? message.join('; ') : message,
         stack: exception.stack,
         internalMessage: exception.message,

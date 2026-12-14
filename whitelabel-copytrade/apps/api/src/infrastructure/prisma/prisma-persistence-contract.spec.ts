@@ -5,6 +5,7 @@ import { FeeAccrualRepository } from '../../modules/billing/fees/fee-accrual.rep
 import { FeeSettlementRepository } from '../../modules/billing/fees/fee-settlement.repository';
 import { PayoutRepository } from '../../modules/billing/fees/payout.repository';
 import { UsageEventRepository } from '../../modules/billing/usage/usage-event.repository';
+import { UsageScope } from '../../modules/billing/usage/usage-metering.types';
 import { PaymentRepository } from '../../modules/billing/payments/payment.repository';
 import { InvoiceRepository } from '../../modules/billing/finance/invoice.repository';
 import { OutboxService } from '../outbox/outbox.service';
@@ -404,7 +405,7 @@ describe('Prisma persistence contract (writes validated against the DMMF)', () =
       const repo = new FeeAccrualRepository(prisma as any);
       const accrual = await repo.create({
         tenantId: TENANT,
-        sourceType: 'COPY_TRADE_PROFIT' as any,
+        sourceType: 'COPY_TRADING_SETTLEMENT' as any,
         sourceId: 'trade-1',
         feeType: 'PERFORMANCE_FEE' as any,
         feeRateBps: 2000,
@@ -414,21 +415,30 @@ describe('Prisma persistence contract (writes validated against the DMMF)', () =
         netAmount: '80.00',
         currency: 'USD',
         status: 'ACCRUED' as any,
-        settlementState: 'UNSETTLED' as any,
+        settlementState: 'DRAFT' as any,
         idempotencyKey: 'fee-1',
-        policySnapshot: { rate: 2000 },
+        policySnapshot: {
+          tenantId: TENANT,
+          planId: null,
+          planCode: null,
+          platformFeeBps: 0,
+          performanceFeeBps: 2000,
+          currency: 'USD',
+          effectiveAt: '2026-09-01T00:00:00.000Z',
+          source: 'global_policy' as const,
+        },
         calculationTimestamp: new Date('2026-09-01T00:00:00Z').toISOString(),
         metadata: { note: 'x' },
       });
       const row = prisma.rows('feeAccrual')[0];
       expect(row).toMatchObject({
-        feeSourceType: 'COPY_TRADE_PROFIT',
+        feeSourceType: 'COPY_TRADING_SETTLEMENT',
         sourceAmount: '100.00',
         rateBps: 2000,
         rateReference: 'PROFIT',
       });
       expect(accrual).toMatchObject({
-        sourceType: 'COPY_TRADE_PROFIT',
+        sourceType: 'COPY_TRADING_SETTLEMENT',
         grossAmount: '100.00',
         netAmount: '80.00',
         feeRateBps: 2000,
@@ -446,7 +456,7 @@ describe('Prisma persistence contract (writes validated against the DMMF)', () =
         ledgerTransactionId: 'ledger-1',
         netAmount: '80.00',
       });
-      expect(await repo.findBySource(TENANT, 'COPY_TRADE_PROFIT' as any, 'trade-1')).toMatchObject({
+      expect(await repo.findBySource(TENANT, 'COPY_TRADING_SETTLEMENT' as any, 'trade-1')).toMatchObject({
         id: accrual.id,
       });
     });
@@ -475,8 +485,8 @@ describe('Prisma persistence contract (writes validated against the DMMF)', () =
         tenantId: TENANT,
         amount: '20.00',
         currency: 'USD',
-        destination: { type: 'STRIPE_CONNECT', accountId: 'acct_1' } as any,
-        provider: 'STRIPE_CONNECT' as any,
+        destination: { type: 'stripe_account', reference: 'acct_1', maskedReference: '****acct_1', currency: 'USD' } as any,
+        provider: 'STRIPE' as any,
         status: 'PENDING' as any,
         idempotencyKey: 'payout-1',
         metadata: null,
@@ -502,8 +512,8 @@ describe('Prisma persistence contract (writes validated against the DMMF)', () =
         periodEnd: new Date('2026-10-01T00:00:00Z'),
         timestamp: new Date('2026-09-15T00:00:00Z'),
         idempotencyKey: 'usage-1',
-        processingState: 'PENDING' as any,
-        dimensions: { route: '/v1/x' },
+        processingState: 'RECEIVED' as any,
+        dimensions: { tenantId: TENANT, scope: UsageScope.TENANT, endpoint: '/v1/x' },
       });
       expect(Number.isInteger(prisma.rows('usageEvent')[0].quantity)).toBe(true);
       expect(event).toMatchObject({ quantity: 2.5, scope: 'TENANT', subjectId: 'user-1' });

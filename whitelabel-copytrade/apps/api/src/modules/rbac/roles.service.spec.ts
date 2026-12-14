@@ -21,14 +21,51 @@ describe('RolesService tenant and lifecycle safeguards', () => {
 
   it('resolves only tenant-visible and platform template roles', async () => {
     const { service, prisma } = setup();
-    const rows = [{ id: 'role-a', key: 'ANALYST' }];
+    const rows = [{ id: 'role-a', key: 'ANALYST', tenantId }];
     jest.mocked(prisma.role.findMany).mockResolvedValue(rows as never);
 
-    await expect(service.findByKeys(tenantId, ['ANALYST'])).resolves.toEqual(rows);
+    await expect(service.findByKeys(tenantId, ['ANALYST'])).resolves.toEqual([{ id: 'role-a', key: 'ANALYST' }]);
     expect(prisma.role.findMany).toHaveBeenCalledWith({
       where: { key: { in: ['ANALYST'] }, deletedAt: null, OR: [{ tenantId }, { tenantId: null }] },
-      select: { id: true, key: true },
+      select: { id: true, key: true, tenantId: true },
     });
+  });
+
+  it('grants the tenant copy of a key once, never the copy and the template together', async () => {
+    // The duplicate this prevents: `FOLLOWER` exists twice for every organisation, and returning both made
+    // registration grant the same role twice to every new user.
+    const { service, prisma } = setup();
+    jest.mocked(prisma.role.findMany).mockResolvedValue([
+      { id: 'template-follower', key: 'FOLLOWER', tenantId: null },
+      { id: 'tenant-follower', key: 'FOLLOWER', tenantId },
+    ] as never);
+
+    await expect(service.findByKeys(tenantId, ['FOLLOWER'])).resolves.toEqual([
+      { id: 'tenant-follower', key: 'FOLLOWER' },
+    ]);
+  });
+
+  it('falls back to the template when the tenant has no copy of the key', async () => {
+    const { service, prisma } = setup();
+    jest.mocked(prisma.role.findMany).mockResolvedValue([
+      { id: 'template-follower', key: 'FOLLOWER', tenantId: null },
+    ] as never);
+
+    await expect(service.findByKeys(tenantId, ['FOLLOWER'])).resolves.toEqual([
+      { id: 'template-follower', key: 'FOLLOWER' },
+    ]);
+  });
+
+  it('does not return another tenant’s copy of a key', async () => {
+    const { service, prisma } = setup();
+    jest.mocked(prisma.role.findMany).mockResolvedValue([
+      { id: 'other-follower', key: 'FOLLOWER', tenantId: 'tenant-b' },
+      { id: 'template-follower', key: 'FOLLOWER', tenantId: null },
+    ] as never);
+
+    await expect(service.findByKeys(tenantId, ['FOLLOWER'])).resolves.toEqual([
+      { id: 'template-follower', key: 'FOLLOWER' },
+    ]);
   });
 
   it('does not query for an empty requested role-key set', async () => {
