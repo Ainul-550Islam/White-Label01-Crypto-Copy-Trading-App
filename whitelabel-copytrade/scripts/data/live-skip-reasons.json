@@ -1,0 +1,10 @@
+{
+  "description": "Skips that are expected because the test is an opt-in proof, not part of the default suite. assert_no_pytest_skips.py --allow-skip-reasons reads this; a skip is allowed only when BOTH fields of one entry match (the test's JUnit classname starts with classnamePrefix AND the skip reason starts with reasonStartsWith). Anything else that skips fails the gate.",
+  "allowed": [
+    {
+      "classnamePrefix": "tests.live_testnet.",
+      "reasonStartsWith": "the futures live testnet proof is opt-in",
+      "why": "The Binance futures testnet round trip needs a testnet key pair and WLCT_LIVE_TESTNET=1. The venue-testnet-proof workflow runs it with those; the default suite cannot."
+    }
+  ]
+}

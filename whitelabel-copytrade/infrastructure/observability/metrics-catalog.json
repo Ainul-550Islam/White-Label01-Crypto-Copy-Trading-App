@@ -35,8 +35,10 @@
       "wlct_did"
     ],
     "api": [
+      "wlct_account_order_size_lock",
       "wlct_any",
       "wlct_capped_total",
+      "wlct_copy_intent_unresolved",
       "wlct_current_tenant_id",
       "wlct_custody_chain_breaker_state",
       "wlct_custody_chain_observations_total",
@@ -411,7 +413,7 @@
     {
       "authHeader": "x-metrics-token",
       "composeService": "api",
-      "familiesNamedInSource": 39,
+      "familiesNamedInSource": 41,
       "metricsPath": "${PROMETHEUS_PATH}",
       "metricsPathIsExpansion": true,
       "pathEvidence": "apps/api/src/config/app-config.service.ts reads PROMETHEUS_PATH (.env.example)",

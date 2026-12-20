@@ -1,6 +1,6 @@
 // # Responsibility: proves every step-up route sits on top of an authorisation and that the proof-consuming guard is registered exactly once, after the permissions guard.
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 
 // Deliberately source-based: importing the controllers would drag the whole
 // billing/prisma graph into a metadata test, and the invariant under test is
@@ -57,10 +57,12 @@ describe('step-up routes and permission metadata', () => {
     expect(feeLine).toBeDefined();
     expect(feeLine).toContain('@RequirePermissions(Permission.PLATFORM_MANAGE)');
 
-    const statements = [
-      'profit-share-statement.controller.ts',
-      'admin-profit-share-statement.controller.ts',
-    ].map((file) => readFileSync(join(__dirname, file), 'utf8')).join('\n');
+    // The customer and the admin statement controller both live in profit-share-statement.controller.ts today. A split-out
+    // admin-profit-share-statement.controller.ts is read as well when it exists, so this check survives that refactor.
+    const statements = ['profit-share-statement.controller.ts', 'admin-profit-share-statement.controller.ts']
+      .filter((file) => existsSync(join(__dirname, file)))
+      .map((file) => readFileSync(join(__dirname, file), 'utf8'))
+      .join('\n');
     const statementHandlerBlocks = statements
       .split(/(?=^[\\t ]*@Post)/m)
       .filter((block) => block.includes("@RequireStepUp('STATEMENT_REGENERATE')"));
@@ -85,7 +87,7 @@ describe('step-up routes and permission metadata', () => {
         while (blockEnd + 1 < lines.length && isDecoratorLine(lines[blockEnd + 1])) blockEnd += 1;
         const handlerBlock = lines.slice(blockStart, blockEnd + 1).join('\n');
         const classBlock = enclosingClassDecorators(lines, i);
-        const selfService = relative(apiSrc, file).endsWith('modules/auth/two-factor.controller.ts');
+        const selfService = relative(apiSrc, file).split(sep).join('/').endsWith('modules/auth/two-factor.controller.ts');
         if (!selfService && !ANY_PERMISSION.test(handlerBlock) && !ANY_PERMISSION.test(classBlock)) {
           offenders.push(`${relative(apiSrc, file)}:${i + 1}`);
         }

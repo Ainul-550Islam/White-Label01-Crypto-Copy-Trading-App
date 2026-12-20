@@ -40,6 +40,14 @@ import type {
  * read in modules/observability) import the SAME type from one place; the interface
  * itself lives in `engine-status-contract.ts`, because a mirror declared twice is a
  * mirror that drifts, which is the defect this part exists to close. */
+import {
+  buildEngineVenueTable,
+  EngineNotConfiguredForVenueError,
+  resolveEngineRoute,
+  type EngineRoute,
+  type EngineVenueTable,
+} from './engine-venue-router';
+
 export type { EngineStatus } from './engine-status-contract';
 export { EngineStatusShapeError } from './engine-status-contract';
 
@@ -105,6 +113,7 @@ const STATUS_CACHE_TTL_MS = 10_000;
 @Injectable()
 export class EngineInternalClient {
   private readonly baseUrl: string;
+  private readonly venueTable: EngineVenueTable;
   private readonly token: string;
   private statusCache: { value: EngineStatus; fetchedAtMs: number } | null = null;
 
@@ -117,6 +126,8 @@ export class EngineInternalClient {
       );
     }
     this.baseUrl = url.replace(/\/+$/, '');
+    // Validated here, at construction, so a malformed EXECUTION_ENGINE_URLS stops the worker from starting.
+    this.venueTable = buildEngineVenueTable(url, config.executionEngineUrls);
     const token = config.executionEngineToken;
     if (token === undefined || token.length < ENGINE_TOKEN_MIN_LENGTH) {
       throw new Error(
@@ -225,6 +236,24 @@ export class EngineInternalClient {
     return status;
   }
 
+  /** The engine that serves a job's venue. A venue no engine serves is a TERMINAL call error: retrying cannot make an
+   * engine appear, and sending the command to another venue's engine would be an order on the wrong exchange. */
+  private routeFor(venue: string | undefined): EngineRoute {
+    try {
+      return resolveEngineRoute(this.venueTable, venue);
+    } catch (error) {
+      if (error instanceof EngineNotConfiguredForVenueError) {
+        throw new EngineCallError({
+          kind: 'terminal',
+          status: null,
+          code: 'ENGINE_NOT_CONFIGURED_FOR_VENUE',
+          message: error.message,
+        });
+      }
+      throw error;
+    }
+  }
+
   public async executeAccountCommand(
     command: string,
     payload: AccountCommandPayload,
@@ -239,11 +268,14 @@ export class EngineInternalClient {
         message: `no engine route for command ${JSON.stringify(command)}`,
       });
     }
+    const route = this.routeFor(payload.venue);
     const response = await this.call(path, {
       method: 'POST',
+      baseUrl: route.baseUrl,
       body: JSON.stringify({
         tenantId: payload.tenantId,
         accountId: payload.accountId,
+        exchange: route.exchange,
         ...(payload.requestedByUserId !== undefined
           ? { requestedByUserId: payload.requestedByUserId }
           : {}),
@@ -260,11 +292,14 @@ export class EngineInternalClient {
     payload: CancelOrderPayload,
     correlationId: string,
   ): Promise<EngineCommandReceipt> {
+    const route = this.routeFor(payload.venue);
     const response = await this.call('/internal/v1/orders/cancel', {
       method: 'POST',
+      baseUrl: route.baseUrl,
       body: JSON.stringify({
         tenantId: payload.tenantId,
         accountId: payload.accountId,
+        exchange: route.exchange,
         orderId: payload.orderId,
         clientOrderId: payload.clientOrderId,
         symbol: payload.symbol,
@@ -307,11 +342,14 @@ export class EngineInternalClient {
     payload: SubmitOrderPayload,
     correlationId: string,
   ): Promise<EngineCommandReceipt> {
+    const route = this.routeFor(payload.venue);
     const response = await this.call('/internal/v1/orders/submit', {
       method: 'POST',
+      baseUrl: route.baseUrl,
       body: JSON.stringify({
         tenantId: payload.tenantId,
         accountId: payload.accountId,
+        exchange: route.exchange,
         orderId: payload.orderId,
         clientOrderId: payload.clientOrderId,
         symbol: payload.symbol,
@@ -350,6 +388,8 @@ export class EngineInternalClient {
     path: string,
     init: {
       method: 'GET' | 'POST';
+      /** The engine to call; the default engine when absent (status reads). */
+      baseUrl?: string;
       body?: string;
       tenantId?: string;
       correlationId?: string;
@@ -367,7 +407,7 @@ export class EngineInternalClient {
     }
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}${path}`, {
+      response = await fetch(`${init.baseUrl ?? this.baseUrl}${path}`, {
         method: init.method,
         headers,
         ...(init.body !== undefined ? { body: init.body } : {}),

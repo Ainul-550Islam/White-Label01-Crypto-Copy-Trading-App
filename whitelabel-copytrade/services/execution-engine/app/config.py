@@ -115,6 +115,12 @@ class Settings(BaseSettings):
     #: and a readable, un-tripped kill switch. See
     #: docs/LIVE_ENABLEMENT_RUNBOOK.md.
     EXECUTION_MODE: Literal["simulated", "testnet", "live"] = "simulated"
+    #: The one exchange this process serves. One engine runs per venue (docker-compose profiles venue-bybit and
+    #: venue-okx). A command that names another venue is refused with 409 VENUE_MISMATCH instead of becoming an
+    #: order on the wrong exchange, and only the default venue ("binance") accepts a command that names none
+    #: (422 exchange_required everywhere else). Composition refuses a venue this build has no runtime for
+    #: (app.composition.SUPPORTED_VENUES), so setting this alone can never point one exchange's transport at another.
+    EXECUTION_VENUE: Literal["binance", "bybit", "okx"] = "binance"
     #: The venue clock re-sync cadence for testnet/live. Binance rejects
     #: signed requests whose timestamp drifts more than recvWindow
     #: (5000 ms) from server time, so the offset is refreshed on this

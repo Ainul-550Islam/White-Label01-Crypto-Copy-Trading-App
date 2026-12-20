@@ -31,6 +31,33 @@ function requireExactDecimalString(value: unknown, field: string): string {
   return value;
 }
 
+/** A money field that may be absent: absent is null (never zero), present must be exact. */
+function optionalExactDecimalString(value: unknown, field: string): string | null {
+  if (value === null || value === undefined) return null;
+  return requireExactDecimalString(value, field);
+}
+
+/**
+ * The refusal for money that failed validation: never retried, and it names the network and asset so an operator can
+ * find the transfer without the body that was refused.
+ */
+function custodyValidationError(
+  error: CustodyResponseValidationError,
+  correlationId: string,
+  safeEvidence: Record<string, unknown>,
+) {
+  return {
+    code: ProviderErrorCode.VALIDATION_ERROR,
+    message: error.message,
+    provider: ProviderName.CUSTODY_GENERIC,
+    domain: ProviderDomain.CUSTODY,
+    isRetryable: false,
+    retryClassification: RetryClassification.NO_RETRY,
+    correlationId,
+    safeEvidence,
+  };
+}
+
 
 export interface CustodyTransactionInput {
   assetId: string;
@@ -125,10 +152,7 @@ export class CustodyProductionAdapter {
       const data = response.data;
 
       const amount = requireExactDecimalString(data.amount, 'amount');
-      const providerFee = data.fee ?? data.actualFee;
-      const fee = providerFee === undefined || providerFee === null
-        ? null
-        : requireExactDecimalString(providerFee, 'fee');
+      const fee = optionalExactDecimalString(data.fee ?? data.actualFee, 'fee');
       const normalized: NormalizedCustodyResult = {
         transactionHash: data.hash || data.transactionHash || input.transactionHash,
         providerReference: data.id || data.providerReference || input.transactionHash,
@@ -186,7 +210,7 @@ export class CustodyProductionAdapter {
       };
     } catch (error) {
       const err = error instanceof CustodyResponseValidationError
-        ? { code: ProviderErrorCode.VALIDATION_ERROR, message: error.message, provider: this.provider, domain: this.domain, isRetryable: false, retryClassification: RetryClassification.NO_RETRY, correlationId: input.correlationId }
+        ? custodyValidationError(error, input.correlationId, { networkId: input.networkId, assetId: input.assetId })
         : (error as any).code ? error : this.requestService.normalizeError(error as Error, this.provider, this.domain, input.correlationId);
       return {
         success: false,
@@ -229,7 +253,7 @@ export class CustodyProductionAdapter {
 
     try {
       requireExactDecimalString(input.amount, 'amount');
-      if (input.fee !== undefined && input.fee !== null) requireExactDecimalString(input.fee, 'fee');
+      const requestedFee = optionalExactDecimalString(input.fee, 'fee');
       const response = await this.requestService.request<any>({
         method: 'POST',
         url: `${baseUrl}/v1/networks/${input.networkId}/transactions`,
@@ -267,9 +291,7 @@ export class CustodyProductionAdapter {
         assetId: input.assetId,
         assetSymbol: input.assetSymbol,
         amount: input.amount,
-        fee: data.estimatedFee === undefined || data.estimatedFee === null
-          ? input.fee ?? null
-          : requireExactDecimalString(data.estimatedFee, 'fee'),
+        fee: optionalExactDecimalString(data.estimatedFee, 'estimatedFee') ?? requestedFee,
         confirmationCount: 0,
         requiredConfirmations: data.requiredConfirmations || 6,
         blockNumber: null,
@@ -317,7 +339,7 @@ export class CustodyProductionAdapter {
       };
     } catch (error) {
       const err = error instanceof CustodyResponseValidationError
-        ? { code: ProviderErrorCode.VALIDATION_ERROR, message: error.message, provider: this.provider, domain: this.domain, isRetryable: false, retryClassification: RetryClassification.NO_RETRY, correlationId: input.correlationId }
+        ? custodyValidationError(error, input.correlationId, { networkId: input.networkId, assetId: input.assetId })
         : (error as any).code ? error : this.requestService.normalizeError(error as Error, this.provider, this.domain, input.correlationId);
       return {
         success: false,

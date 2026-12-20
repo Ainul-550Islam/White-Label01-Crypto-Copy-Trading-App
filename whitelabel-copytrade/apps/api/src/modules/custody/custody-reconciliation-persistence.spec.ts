@@ -60,7 +60,7 @@ describe('custody reconciliation persistence observability', () => {
 
     expect(findings).toHaveLength(1);
     expect(findings[0].id).toBe('rec-1');
-    expect(findings[0].persisted).toBeUndefined();
+    expect(findings[0].persisted).toBe(true);
     expect(auditService.log).toHaveBeenCalledTimes(1);
     expect(errorSpy).not.toHaveBeenCalled();
   });

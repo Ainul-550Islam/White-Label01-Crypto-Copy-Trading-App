@@ -7,19 +7,19 @@
 // language, and flagging them as if they were would make this check noise. What
 // actually goes wrong is narrower, and each rule below is one instance of it:
 //
-//   ts-stem-collision   `x.ts` beside `x/index.ts`. A relative import `./x`
-//                       resolves to `x.ts`, so `x/index.ts` is reachable only by
+//   ts-stem-collision   `<name>.ts` beside `<name>/index.ts`. A relative import `./<name>`
+//                       resolves to `<name>.ts`, so `<name>/index.ts` is reachable only by
 //                       `./x/index`, and a reader who opens the directory edits
 //                       code the resolver never reaches. Batch 04 shipped five
 //                       such pairs; this is what stops the sixth.
-//   py-shadow           `x.py` beside a package directory `x/`. Python makes the
+//   py-shadow           `<name>.py` beside a package directory `<name>/`. Python makes the
 //                       PACKAGE win, so the module file cannot be imported at all:
 //                       `from app.security import ...` reaches
 //                       `app/security/__init__.py`, never `app/security.py`. The
 //                       file exists, passes a syntax check, and can never run.
 //                       Batch 05's cleanup removed exactly this shape from the
 //                       execution engine.
-//   compiled-artefact   `x.js`/`x.js.map`/`x.d.ts` committed beside `x.ts` in a
+//   compiled-artefact   `<name>.js`/`<name>.js.map`/`<name>.d.ts` committed beside `<name>.ts` in a
 //                       source tree. The resolver prefers the `.js`, so the stale
 //                       compiled copy wins over the source that was edited.
 //   duplicate-symbol    the same exported class name defined under two modules
@@ -104,7 +104,7 @@ function stemOf(file) {
  * Does this directory hold a module entry point a stem could resolve to?
  *
  * A Python package is a module root the moment `__init__.py` exists — it does not
- * need an `index.py`, because the package itself IS the module. A TypeScript or
+ * need an index file of its own, because the package itself IS the module. A TypeScript or
  * JavaScript directory only answers a bare stem when it carries `index.<ext>`.
  * Treating the two the same way is what let `app/security.py` sit beside
  * `app/security/__init__.py` without this check noticing.

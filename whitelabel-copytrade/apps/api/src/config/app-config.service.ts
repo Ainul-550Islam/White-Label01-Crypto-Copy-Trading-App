@@ -604,6 +604,11 @@ export class AppConfigService {
     return this.env.EXECUTION_ENGINE_URL;
   }
 
+  /** Optional JSON map of venue to engine URL; blank means the default stack. Validated when the worker boots. */
+  get executionEngineUrls(): string | undefined {
+    return this.env.EXECUTION_ENGINE_URLS;
+  }
+
   /** Secret: readable only where it is needed, never logged, never echoed
    * into a response - the same discipline as every token on this service. */
   get executionEngineToken(): string | undefined {

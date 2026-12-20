@@ -657,6 +657,11 @@ export const envSchema = z
     /// forwards venue-side commands to. It holds the credentials; this
     /// process holds the queue.
     EXECUTION_ENGINE_URL: z.string().url().default("http://127.0.0.1:8093"),
+    /// Optional per-venue engines: a JSON object of venue to engine URL, for example
+    /// {"bybit":"http://execution-engine-bybit:8093"}. Empty is the default stack (one engine, Binance). The worker
+    /// validates it at boot (apps/api/src/modules/worker/engine-venue-router.ts): known venues, http(s) URLs, one
+    /// venue per engine. A venue with no entry fails its jobs instead of reaching the default engine.
+    EXECUTION_ENGINE_URLS: z.string().optional(),
     /// Shared secret with the execution engine. Optional at schema level
     /// because the API does not need it; the worker boot refuses without
     /// it (32 chars minimum, enforced both here and at the engine).

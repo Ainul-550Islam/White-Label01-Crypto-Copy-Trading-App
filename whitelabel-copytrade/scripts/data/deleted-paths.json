@@ -1,0 +1,145 @@
+{
+  "description": "Paths this repository deliberately deleted. A document or checker that names one of them is explaining the removal, not pointing at a stale file (libs/trading-core/tests/test_repo_reference_integrity.py). Only list a path here once it is gone.",
+  "paths": [
+    {
+      "path": "apps/api/src/modules/exchanges/venues/bybit.provider.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/exchanges/providers/bybit.provider.ts",
+      "reason": "byte-identical copy of the provider that lives in exchanges/providers/; two copies meant a fix could land on one nothing executed",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/exchanges/venues/coinbase.provider.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/exchanges/providers/coinbase.provider.ts",
+      "reason": "byte-identical copy of the provider that lives in exchanges/providers/; two copies meant a fix could land on one nothing executed",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/exchanges/venues/kraken.provider.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/exchanges/providers/kraken.provider.ts",
+      "reason": "byte-identical copy of the provider that lives in exchanges/providers/; two copies meant a fix could land on one nothing executed",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/exchanges/venues/okx.provider.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/exchanges/providers/okx.provider.ts",
+      "reason": "byte-identical copy of the provider that lives in exchanges/providers/; two copies meant a fix could land on one nothing executed",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/exchanges/venues/venue-providers.spec.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/exchanges/providers/venue-providers.spec.ts",
+      "reason": "the spec moved with the providers it covers",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/auth/step-up/step-up.controller.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/auth/step-up-auth.service.ts",
+      "reason": "dead step-up stack; the live implementation is auth/step-up-auth.* plus step-up.guard.ts",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/auth/step-up/step-up.service.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/auth/step-up-auth.service.ts",
+      "reason": "dead step-up stack; the live implementation is auth/step-up-auth.* plus step-up.guard.ts",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/auth/step-up/step-up.module.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/auth/step-up-auth.service.ts",
+      "reason": "dead step-up stack; the live implementation is auth/step-up-auth.* plus step-up.guard.ts",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/auth/step-up/step-up.controller.spec.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/auth/step-up-auth.service.ts",
+      "reason": "dead step-up stack; the live implementation is auth/step-up-auth.* plus step-up.guard.ts",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/auth/step-up/step-up.service.spec.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/auth/step-up-auth.service.ts",
+      "reason": "dead step-up stack; the live implementation is auth/step-up-auth.* plus step-up.guard.ts",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/auth/step-up/dto/verify-step-up.dto.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/auth/step-up-auth.service.ts",
+      "reason": "dead step-up stack; the live implementation is auth/step-up-auth.* plus step-up.guard.ts",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/auth/account-recovery.adapters.ts",
+      "batch": 5,
+      "canonical": "apps/api/src/modules/auth/account-recovery-runtime.module.ts",
+      "reason": "superseded by the runtime module",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/prisma/rls/batch02_mandatory_rls.json",
+      "batch": 5,
+      "canonical": "apps/api/src/infrastructure/prisma/fixtures/batch02_mandatory_rls.json",
+      "reason": "apps/api/prisma/rls/ holds only generator outputs; the hand-written fixture moved",
+      "importer_scan": "apply-pending-backend-deletes.sh requires the fixture at its new home before deleting this copy; every reader (rls-coverage.spec.ts, check-schema-migration-parity.mjs, gen_part11_rls.py) already reads the new path"
+    },
+    {
+      "path": "services/execution-engine/app/submission.py",
+      "batch": 5,
+      "canonical": "services/execution-engine/app/orders/submission.py",
+      "reason": "byte-identical duplicate",
+      "importer_scan": "apply-pending-backend-deletes.sh audits absolute and relative imports across services/execution-engine/app and tests before deleting it; no importer found"
+    },
+    {
+      "path": "services/execution-engine/app/placement.py",
+      "batch": 5,
+      "canonical": "services/execution-engine/app/orders/placement.py",
+      "reason": "superseded by app/orders/placement.py; nothing imports it",
+      "importer_scan": "apply-pending-backend-deletes.sh audits absolute and relative imports across services/execution-engine/app and tests before deleting it; no importer found"
+    },
+    {
+      "path": "services/execution-engine/app/security.py",
+      "batch": 5,
+      "canonical": "services/execution-engine/app/security/__init__.py",
+      "reason": "shadowed by the app/security/ package, so it could never be imported",
+      "importer_scan": "apply-pending-backend-deletes.sh audits absolute and relative imports across services/execution-engine/app and tests before deleting it; no importer found"
+    },
+    {
+      "path": "services/execution-engine/app/secret_fetcher.py",
+      "batch": 5,
+      "canonical": "services/execution-engine/app/security/secret_fetcher.py",
+      "reason": "superseded by app/security/secret_fetcher.py",
+      "importer_scan": "apply-pending-backend-deletes.sh audits absolute and relative imports across services/execution-engine/app and tests before deleting it; no importer found"
+    },
+    {
+      "path": "services/execution-engine/app/credentials.py",
+      "batch": 5,
+      "canonical": "services/execution-engine/app/exchanges/credentials.py",
+      "reason": "superseded by app/exchanges/credentials.py",
+      "importer_scan": "apply-pending-backend-deletes.sh audits absolute and relative imports across services/execution-engine/app and tests before deleting it; no importer found"
+    },
+    {
+      "path": "apps/api/src/modules/providers/adapters/custody.adapter.ts",
+      "batch": 6,
+      "canonical": "apps/api/src/modules/providers/adapters/custody/custody.adapter.ts",
+      "reason": "the custody adapter lives in its own directory; its optional-money-field rule and validation-refusal envelope were ported into the canonical file (custody/custody-validation-refusal.spec.ts pins both)",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import form of this file (absolute, relative, same-directory) across apps/api/src and apps/api/test before deleting it; no importer found"
+    },
+    {
+      "path": "apps/admin-web/src/middleware.ts",
+      "batch": 5,
+      "canonical": "apps/admin-web/src/proxy.ts",
+      "reason": "Next.js refuses an app that has both middleware.ts and proxy.ts; proxy.ts is the request entrypoint and carries the behaviour (verify-batch05 checks it)",
+      "importer_scan": "apply-pending-backend-deletes.sh audits every import of ./middleware across apps/admin-web/src before deleting it; no importer found"
+    }
+  ]
+}

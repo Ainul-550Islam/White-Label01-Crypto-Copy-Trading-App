@@ -75,7 +75,8 @@ export interface CreateCheckoutSessionInput {
   planId: UUID;
   billingInterval: BillingInterval;
   currency: PaymentCurrency | string;
-  provider: PaymentProvider;
+  /** Omitted: CheckoutService uses the configured provider (`input.provider || config.provider`). */
+  provider?: PaymentProvider;
   successUrl?: string;
   cancelUrl?: string;
   seats?: number;

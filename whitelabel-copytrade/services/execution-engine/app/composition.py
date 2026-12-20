@@ -395,6 +395,12 @@ def _confirmation_grading(settings: Settings, placement: PlacementWiring) -> boo
     return outcome.accepted
 
 
+#: The venues this build can wire a runtime for. ``EXECUTION_VENUE`` may name a venue outside this set (the compose
+#: profiles do), and the answer is a refusal at boot: serving "bybit" commands through the Binance transport would
+#: be an order on the wrong exchange with a correct-looking response.
+SUPPORTED_VENUES: frozenset[str] = frozenset({"binance"})
+
+
 def build_runtime(
     settings: Settings,
     store: OrderStore | None = None,
@@ -414,6 +420,12 @@ def build_runtime(
     memory backend, is a bug in the composition path, and bugs in this path
     die here rather than in the first order that quietly went unsaved.
     """
+    if settings.EXECUTION_VENUE not in SUPPORTED_VENUES:
+        raise ExecutionUnavailable(
+            f"EXECUTION_VENUE={settings.EXECUTION_VENUE} has no runtime in this build "
+            f"(supported: {', '.join(sorted(SUPPORTED_VENUES))}); refusing to serve its commands "
+            "through another exchange's transport. No order was sent and none will be."
+        )
     # Part 19: the live refusal is now COMPUTED, and it still refuses. The sentence
     # this used to raise was true the day it was written and had already begun to rot
     # by Part 17 - it named the credential provider as unfinished long after the

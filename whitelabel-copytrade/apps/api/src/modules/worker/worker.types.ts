@@ -36,6 +36,8 @@ export const TRADE_EXECUTION_COMMANDS: ReadonlySet<string> = new Set<string>([
 export interface AccountCommandPayload {
   readonly tenantId: string;
   readonly accountId: string;
+  /** The exchange the command is for, as the producer spelled it. Absent means the default venue. */
+  readonly venue?: string;
   readonly requestedByUserId?: string;
   readonly requestedAt?: string;
 }
@@ -316,8 +318,15 @@ export function parseTradeExecutionPayload(
   };
   const requestedBy = record.requestedByUserId;
   const requestedAt = record.requestedAt;
+  // A venue that is present but malformed fails the job; it must never be dropped, because an absent venue means the
+  // default engine and a dropped one would send the command to the wrong exchange.
+  const venue = record.venue;
+  if (venue !== undefined && venue !== null && (typeof venue !== 'string' || venue.length < 1 || venue.length > 32)) {
+    throw new TradeExecutionPayloadError('venue must be a 1..32 character string');
+  }
   const enriched: AccountCommandPayload = {
     ...base,
+    ...(typeof venue === 'string' ? { venue } : {}),
     ...(typeof requestedBy === 'string' && requestedBy.length <= 64
       ? { requestedByUserId: requestedBy }
       : {}),

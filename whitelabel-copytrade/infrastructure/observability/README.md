@@ -48,7 +48,7 @@ having.
 
 | service | port | path | note |
 | --- | --- | --- | --- |
-| `api` | 4000 | `${PROMETHEUS_PATH}` | token expanded from the deployment environment (39 `wlct_*` names in its source) |
+| `api` | 4000 | `${PROMETHEUS_PATH}` | token expanded from the deployment environment (41 `wlct_*` names in its source) |
 | `trading-engine` | 8001 | `/metrics` | unauthenticated on the internal network (31 `wlct_*` names in its source) |
 | `execution-engine` | 8093 | `/metrics` | unauthenticated on the internal network (24 `wlct_*` names in its source) |
 | `market-data` | 8002 | `/metrics` | unauthenticated on the internal network (28 `wlct_*` names in its source) |

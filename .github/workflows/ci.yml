@@ -128,7 +128,9 @@ jobs:
         run: npm run check:step-up-paths   # scripts/check-step-up-paths.mjs
 
       - name: Script unit tests (contract checker, DR manifest, retention)
-        run: node --test scripts/
+        # Node 22 does not expand a directory argument (it looks for a module named scripts), so a glob finds every
+        # test under scripts/, the nested ones included.
+        run: node --test "scripts/**/*.test.{mjs,js,cjs}"
 
       # Batch 05 gates. Each of these existed as an npm script in the project's
       # package.json before this step existed, which is exactly the failure mode the

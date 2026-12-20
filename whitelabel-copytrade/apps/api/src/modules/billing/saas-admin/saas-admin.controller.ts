@@ -162,18 +162,24 @@ export class SaasAdminController {
       requestId: meta.requestId,
     });
 
+    // The service returns one of two shapes (see AdminPlanChangeResult); read each field from the branch that has it.
+    const checkout = result.requiresCheckout ? result.checkout : null;
+    const subscription = result.requiresCheckout ? null : result.subscription;
+    const currentPlan = result.requiresCheckout ? result.currentPlan : null;
+    const effectiveAt = result.requiresCheckout ? null : result.effectiveAt;
+
     return {
       tenantId: id,
       action: 'CHANGE_PLAN',
       planId: dto.planId,
-      subscriptionId: result.subscription?.id || result.checkout?.checkoutId || null,
-      previousPlanId: result.currentPlan?.id || null,
+      subscriptionId: subscription?.id || checkout?.checkoutId || null,
+      previousPlanId: currentPlan?.id || null,
       changeType: result.changeType,
       priceDelta: result.priceDelta || null,
-      effectiveAt: result.effectiveAt || null,
+      effectiveAt: effectiveAt || null,
       message: result.message,
-      requiresCheckout: result.requiresCheckout || false,
-      checkout: result.checkout || null,
+      requiresCheckout: result.requiresCheckout,
+      checkout,
       updatedAt: new Date().toISOString(),
     };
   }
@@ -192,16 +198,21 @@ export class SaasAdminController {
       requestId: meta.requestId,
     });
 
+    const checkout = result.requiresCheckout ? result.checkout : null;
+    const subscription = result.requiresCheckout ? null : result.subscription;
+    const requestedPlan = result.requiresCheckout ? result.requestedPlan : null;
+    const effectiveAt = result.requiresCheckout ? null : result.effectiveAt;
+
     return {
       tenantId: id,
       action: 'CHANGE_INTERVAL',
-      planId: result.requestedPlan?.id || result.subscription?.planId || '',
-      subscriptionId: result.subscription?.id || null,
+      planId: requestedPlan?.id || subscription?.planId || '',
+      subscriptionId: subscription?.id || null,
       changeType: 'INTERVAL_CHANGE',
-      effectiveAt: result.effectiveAt || null,
+      effectiveAt: effectiveAt || null,
       message: result.message,
-      requiresCheckout: result.requiresCheckout || false,
-      checkout: result.checkout || null,
+      requiresCheckout: result.requiresCheckout,
+      checkout,
       updatedAt: new Date().toISOString(),
     };
   }

@@ -308,6 +308,7 @@ export class OrderRoutingService {
         specification: buildSubmitSpecification(symbolRecord as any),
         exposure: computeSubmitExposure(positions as any, symbolRecord.id),
         omsIntentId: intentId,
+        venue: canonicalOrder.venue,
         metadata: {
           ...(copyExecutionId ? { copyExecutionId } : {}),
           ...(correlationId ? { correlationId: String(correlationId).slice(0, 128) } : {}),

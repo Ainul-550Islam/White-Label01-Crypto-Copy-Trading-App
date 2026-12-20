@@ -131,6 +131,8 @@ export function computeSubmitExposure(positions: readonly PositionSource[], symb
 }
 
 export interface SubmitOrderJobInput {
+  /** The exchange the order is for (the stored order's venue). Absent means the default venue. */
+  readonly venue?: string | null;
   tenantId: string;
   accountId: string;
   orderId: string;
@@ -208,6 +210,7 @@ export function buildSubmitOrderJob(input: SubmitOrderJobInput): Record<string, 
     exposure: input.exposure,
     metadata,
     omsIntentId: input.omsIntentId,
+    ...(input.venue ? { venue: String(input.venue) } : {}),
     ...(input.requestedByUserId ? { requestedByUserId: input.requestedByUserId } : {}),
     requestedAt: new Date().toISOString(),
   };

@@ -379,6 +379,7 @@ export class ExecutionOrdersService {
           accountId: order.accountId,
           clientOrderId: order.clientOrderId,
           symbol: order.symbol,
+          ...(order.venue ? { venue: String(order.venue) } : {}),
           requestedByUserId: actor.userId,
           requestedAt: new Date().toISOString(),
         },

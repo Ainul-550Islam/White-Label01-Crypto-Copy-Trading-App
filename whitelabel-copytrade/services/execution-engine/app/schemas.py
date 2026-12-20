@@ -88,6 +88,13 @@ class AccountCommandRequest(_WireModel):
     account_id: str = _ACCOUNT
     requested_by_user_id: str | None = Field(default=None, max_length=64)
     requested_at: str | None = Field(default=None, max_length=64)
+    #: The exchange this command is for. The API names it on every command; the engine refuses a command meant for
+    #: another venue (409 VENUE_MISMATCH) and accepts an unnamed one only when it serves the default venue.
+    exchange: str | None = Field(
+        default=None,
+        pattern=r"^(binance|bybit|okx)$",
+        description="binance, bybit or okx; absent only for the default venue",
+    )
 
 
 class CancelOrderRequest(_WireModel):
@@ -98,6 +105,13 @@ class CancelOrderRequest(_WireModel):
     symbol: str = Field(min_length=1, max_length=32)
     requested_by_user_id: str | None = Field(default=None, max_length=64)
     requested_at: str | None = Field(default=None, max_length=64)
+    #: The exchange this command is for. The API names it on every command; the engine refuses a command meant for
+    #: another venue (409 VENUE_MISMATCH) and accepts an unnamed one only when it serves the default venue.
+    exchange: str | None = Field(
+        default=None,
+        pattern=r"^(binance|bybit|okx)$",
+        description="binance, bybit or okx; absent only for the default venue",
+    )
 
 
 def _decimal_string(value: str, *, name: str, positive: bool = False, signed: bool = False) -> str:
@@ -189,6 +203,13 @@ class SubmitOrderRequest(_WireModel):
 
     tenant_id: str = _TENANT
     account_id: str = _ACCOUNT
+    #: The exchange this command is for. The API names it on every command; the engine refuses a command meant for
+    #: another venue (409 VENUE_MISMATCH) and accepts an unnamed one only when it serves the default venue.
+    exchange: str | None = Field(
+        default=None,
+        pattern=r"^(binance|bybit|okx)$",
+        description="binance, bybit or okx; absent only for the default venue",
+    )
     order_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     #: The core's CLIENT_ORDER_ID_PATTERN (the strictest venue limit, 36
     #: characters of [A-Za-z0-9_-]); refused here as a 422 rather than as a

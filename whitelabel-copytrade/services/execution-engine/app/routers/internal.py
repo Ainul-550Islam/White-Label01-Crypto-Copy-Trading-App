@@ -73,6 +73,46 @@ RuntimeDep = Annotated[EngineRuntime, Depends(get_runtime)]
 #: document any peer can forge.
 ReadAuthDep = Annotated[ServiceCaller, Depends(require_internal_auth_readonly)]
 
+#: The venue an unnamed command is accepted by. Every other engine requires the command to say which exchange it is for.
+DEFAULT_VENUE = "binance"
+_HTTP_409 = status.HTTP_409_CONFLICT
+_HTTP_422 = 422
+
+
+def require_venue_match(served_venue: str, requested: str | None) -> None:
+    """Refuse a command that is not for the exchange this process serves.
+
+    A named venue must equal the served one: 409 ``VENUE_MISMATCH``, because the command is well-formed and
+    addressed to the wrong engine - a routing fault the worker must fail once, not retry. An unnamed command is
+    accepted only by the default venue (the stack that existed before venues were named) and is 422
+    ``exchange_required`` anywhere else, so a producer that forgot the field cannot land an order on a venue it
+    never chose.
+    """
+    if requested is None:
+        if served_venue == DEFAULT_VENUE:
+            return
+        raise HTTPException(
+            status_code=_HTTP_422,
+            detail={
+                "code": "exchange_required",
+                "message": (
+                    f"This engine serves {served_venue}; the command must name its exchange. "
+                    f"Only the default venue ({DEFAULT_VENUE}) accepts an unnamed command."
+                ),
+            },
+        )
+    if requested != served_venue:
+        raise HTTPException(
+            status_code=_HTTP_409,
+            detail={
+                "code": "VENUE_MISMATCH",
+                "message": (
+                    f"This engine serves {served_venue}; the command names {requested}. "
+                    "It is refused rather than placed on the wrong exchange."
+                ),
+            },
+        )
+
 
 @router.get("/status", response_model=StatusResponse, response_model_by_alias=True)
 async def engine_status(
@@ -172,6 +212,7 @@ async def verify_credentials(
     runtime: RuntimeDep,
 ) -> VerifyResponse:
     require_tenant_match(body.tenant_id, caller)
+    require_venue_match(runtime.settings.EXECUTION_VENUE, body.exchange)
     ok, note = await runtime.account_adapter.verify_credentials(
         body.tenant_id, body.account_id
     )
@@ -189,6 +230,7 @@ async def refresh_balances(
     runtime: RuntimeDep,
 ) -> BalancesResponse:
     require_tenant_match(body.tenant_id, caller)
+    require_venue_match(runtime.settings.EXECUTION_VENUE, body.exchange)
     balances = await runtime.account_adapter.fetch_balances(
         body.tenant_id, body.account_id
     )
@@ -212,6 +254,7 @@ async def reconcile_account(
     runtime: RuntimeDep,
 ) -> ReconcileResponse:
     require_tenant_match(body.tenant_id, caller)
+    require_venue_match(runtime.settings.EXECUTION_VENUE, body.exchange)
     report = await runtime.reconciliation.reconcile_account(
         body.tenant_id, body.account_id
     )
@@ -255,6 +298,7 @@ async def resync_private_stream(
     visibly with a reason an operator can read.
     """
     require_tenant_match(body.tenant_id, caller)
+    require_venue_match(runtime.settings.EXECUTION_VENUE, body.exchange)
     return {
         "code": "NOT_SUPPORTED",
         "message": (
@@ -271,6 +315,7 @@ async def cancel_order(
     runtime: RuntimeDep,
 ) -> CancelOrderResponse:
     require_tenant_match(body.tenant_id, caller)
+    require_venue_match(runtime.settings.EXECUTION_VENUE, body.exchange)
     order = await runtime.store.get_order(body.tenant_id, body.order_id)
     if order is None:
         # 404, not a fabricated rejection: this runtime has no record of
@@ -329,6 +374,7 @@ async def submit_order(
     the API records one order however many times BullMQ redelivers.
     """
     require_tenant_match(body.tenant_id, caller)
+    require_venue_match(runtime.settings.EXECUTION_VENUE, body.exchange)
     if not runtime.trading_adapter.is_simulated:
         # Unreachable while build_runtime refuses live; kept so the day it is
         # reachable the refusal is explicit rather than a real order.
