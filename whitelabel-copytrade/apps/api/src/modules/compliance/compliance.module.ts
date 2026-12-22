@@ -1,3 +1,5 @@
+import { PolicyAcceptanceService } from './policy-acceptance.service';
+import { PolicyAcceptanceController } from './policy-acceptance.controller';
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../../infrastructure/prisma/prisma.module';
 import { RedisModule } from '../../infrastructure/redis/redis.module';
@@ -21,7 +23,7 @@ import { ComplianceController } from './compliance.controller';
  */
 @Module({
   imports: [PrismaModule, RedisModule],
-  providers: [
+  providers: [PolicyAcceptanceService, 
     CompliancePolicyService,
     KycProviderFactory,
     AmlProviderFactory,
@@ -34,7 +36,7 @@ import { ComplianceController } from './compliance.controller';
     ComplianceCaseService,
     ComplianceReconciliationService,
   ],
-  controllers: [ComplianceController],
+  controllers: [PolicyAcceptanceController, ComplianceController],
   exports: [
     CompliancePolicyService,
     IdentityVerificationService,

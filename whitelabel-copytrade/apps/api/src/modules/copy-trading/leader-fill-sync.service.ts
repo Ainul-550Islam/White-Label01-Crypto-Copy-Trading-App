@@ -129,7 +129,7 @@ export class LeaderFillSyncService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`Leader fill sync failed account=${accountId}: ${(error as Error).message}`);
       return 'failed';
     } finally {
-      await release?.().catch(() => undefined);
+      await release?.().catch((error: Error) => this.logger.warn(`Leader fill sync lock release failed: ${error.message}`));
     }
   }
 }

@@ -72,7 +72,11 @@ function joinPath(...parts) {
 function apiRoutes() {
   const routes = [];
   for (const file of walk(API_SRC, (f) => f.endsWith('.controller.ts'))) {
-    const src = fs.readFileSync(file, 'utf8');
+    const whole = fs.readFileSync(file, 'utf8');
+    // A file may declare several controllers; each route takes the prefix of its own class.
+    const starts = [...whole.matchAll(/^@Controller\(/gm)].map((m) => m.index);
+    for (const [n, start] of starts.entries()) {
+    const src = whole.slice(start, starts[n + 1] ?? whole.length);
     const ctrl =
       /@Controller\(\s*\{[^}]*?path:\s*(['"`])([^'"`]*)\1[^}]*\}\s*\)/.exec(src) ||
       /@Controller\(\s*(['"`])([^'"`]*)\1\s*\)/.exec(src) ||
@@ -92,6 +96,7 @@ function apiRoutes() {
         query: qc.routeQuery(src, m.index, next),
       });
     });
+    }
   }
   return routes;
 }

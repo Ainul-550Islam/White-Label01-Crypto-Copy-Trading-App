@@ -1,3 +1,9 @@
+import { FeeScheduleService } from './fee-schedule.service';
+import { ProfitShareStatementService } from './profit-share-statement.service';
+import { PublicFeeScheduleController } from './fee-schedule.controller';
+import { AdminFeeScheduleController } from './fee-schedule.controller';
+import { ProfitShareStatementController } from './profit-share-statement.controller';
+import { AdminProfitShareStatementController } from './profit-share-statement.controller';
 import { Global, Module } from '@nestjs/common';
 
 import { PlansService } from './plans.service';
@@ -120,8 +126,8 @@ import { AnalyticsModule } from './analytics/analytics.module';
 @Global()
 @Module({
   imports: [EnforcementModule, PaymentsModule, FinanceModule, PortalModule, SaasAdminModule, FeesModule, UsageModule, BillingNotificationsModule, AnalyticsModule],
-  controllers: [PlansController, SubscriptionsController],
-  providers: [PlansService, SubscriptionsService],
+  controllers: [AdminProfitShareStatementController, ProfitShareStatementController, AdminFeeScheduleController, PublicFeeScheduleController, PlansController, SubscriptionsController],
+  providers: [ProfitShareStatementService, FeeScheduleService, PlansService, SubscriptionsService],
   exports: [PlansService, SubscriptionsService, EnforcementModule, PaymentsModule, FinanceModule, PortalModule, SaasAdminModule, FeesModule, UsageModule, BillingNotificationsModule, AnalyticsModule],
 })
 export class BillingModule {}

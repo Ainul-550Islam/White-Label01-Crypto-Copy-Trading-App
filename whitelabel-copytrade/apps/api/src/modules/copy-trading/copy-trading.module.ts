@@ -1,3 +1,7 @@
+import { LeaderFeeService } from './leader-fee.service';
+import { LeadTraderApplicationService } from './lead-trader-application.service';
+import { LeaderFeeController } from './leader-fee.controller';
+import { LeadTraderApplicationController } from './lead-trader-application.controller';
 import { Module, forwardRef } from '@nestjs/common';
 import { CopyTradingController } from './copy-trading.controller';
 import { TraderProfileService } from './trader-profile.service';
@@ -73,7 +77,7 @@ import { OperationsModule } from '../operations/operations.module';
   // AllocationRebalanceController and AllocationRebalanceService existed but were declared by no
   // module, so the preview route was unreachable in a running application while its controller spec
   // passed against a hand-constructed instance. A route that only tests can reach is not a route.
-  controllers: [
+  controllers: [LeadTraderApplicationController, LeaderFeeController, 
     CopyTradingController,
     PerformanceBenchmarkController,
     AllocationRebalanceController,
@@ -88,7 +92,7 @@ import { OperationsModule } from '../operations/operations.module';
     // GAP-67: the follower's own timeline for one copy execution.
     CopyExecutionTimelineController,
   ],
-  providers: [
+  providers: [LeadTraderApplicationService, LeaderFeeService, 
     TraderProfileService,
     TraderStrategyService,
     StrategyValidationService,

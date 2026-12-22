@@ -1,0 +1,24 @@
+{
+  "extends": "../../apps/api/tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "noEmit": true,
+    "skipLibCheck": true,
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "baseUrl": "../..",
+    "paths": {
+      "@/components/ui": ["apps/admin-web/src/components/ui"],
+      "@/lib/api-client": ["apps/admin-web/src/lib/api-client"],
+      "@/lib/api-error": ["apps/admin-web/src/lib/api-error"],
+      "@/lib/format": ["apps/admin-web/src/lib/format"],
+      "@/lib/theme": ["apps/admin-web/src/lib/theme"],
+      "@/*": ["apps/web/src/*"]
+    },
+    "types": ["node", "jest"]
+  },
+  "include": ["./*.ts"],
+  "exclude": []
+}

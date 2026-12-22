@@ -1698,6 +1698,47 @@
       ]
     },
     {
+      "name": "Billing - fee schedule administration",
+      "item": [
+        {
+          "name": "Publish an effective-dated fee schedule version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/fee-schedule",
+              "variable": []
+            },
+            "description": "Platform operator only; publication requires fresh step-up. Existing versions are superseded by effective interval, never overwritten.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "Billing - plans",
       "item": [
         {
@@ -2477,6 +2518,165 @@
               "variable": []
             },
             "description": "Get current usage against canonical limits"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Billing - profit-share statement administration",
+      "item": [
+        {
+          "name": "Finalize a draft profit-share statement",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/billing/statements/:id/finalize",
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "set-id",
+                  "description": "Path parameter id"
+                }
+              ]
+            },
+            "description": "Only draft statements can transition to finalized; finalized amounts are immutable."
+          }
+        },
+        {
+          "name": "Generate or correct finalized statements from posted performance-fee ledger entries",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/billing/statements/generate",
+              "variable": []
+            },
+            "description": "Step-up protected; each statement version is immutable and corrections create a superseding version.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Billing - profit-share statements",
+      "item": [
+        {
+          "name": "List current user's finalized profit-share statements",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/billing/statements",
+              "variable": []
+            },
+            "description": "Tenant/user scoped to the authenticated follower or trader; statement totals are based on posted ledger entries."
+          }
+        },
+        {
+          "name": "Read one owned profit-share statement",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/billing/statements/:id",
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "set-id",
+                  "description": "Path parameter id"
+                }
+              ]
+            },
+            "description": "Only a statement for the authenticated follower or trader in the resolved tenant can be read."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Billing - public fee schedule",
+      "item": [
+        {
+          "name": "Get effective fee rates",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/public/fee-schedule",
+              "variable": [],
+              "query": [
+                {
+                  "key": "at",
+                  "value": "set-at",
+                  "description": "Query parameter at",
+                  "disabled": false
+                }
+              ]
+            },
+            "description": "Public intentionally for pre-signup pricing transparency. Exposes only effective rates/version, never tenant IDs, plan names, or private configuration. An unknown host falls back to the platform default schedule."
           }
         }
       ]
@@ -15702,6 +15902,300 @@
       ]
     },
     {
+      "name": "LeaderFee",
+      "item": [
+        {
+          "name": "LeaderFee_getPublicPolicy",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/copy-trading/leader-fees/traders/:traderId",
+              "variable": [
+                {
+                  "key": "traderId",
+                  "value": "set-traderId",
+                  "description": "Path parameter traderId"
+                }
+              ],
+              "query": [
+                {
+                  "key": "currency",
+                  "value": "set-currency",
+                  "description": "Query parameter currency",
+                  "disabled": false
+                }
+              ]
+            },
+            "description": "GET /api/v1/copy-trading/leader-fees/traders/{traderId}"
+          }
+        },
+        {
+          "name": "LeaderFee_setPolicy",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/copy-trading/leader-fees/traders/:traderId",
+              "variable": [
+                {
+                  "key": "traderId",
+                  "value": "set-traderId",
+                  "description": "Path parameter traderId"
+                }
+              ]
+            },
+            "description": "POST /api/v1/copy-trading/leader-fees/traders/{traderId}",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "LeaderFee_listPolicyHistory",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/copy-trading/leader-fees/traders/:traderId/history",
+              "variable": [
+                {
+                  "key": "traderId",
+                  "value": "set-traderId",
+                  "description": "Path parameter traderId"
+                }
+              ],
+              "query": [
+                {
+                  "key": "currency",
+                  "value": "set-currency",
+                  "description": "Query parameter currency",
+                  "disabled": false
+                }
+              ]
+            },
+            "description": "GET /api/v1/copy-trading/leader-fees/traders/{traderId}/history"
+          }
+        }
+      ]
+    },
+    {
+      "name": "LeadTraderApplication",
+      "item": [
+        {
+          "name": "LeadTraderApplication_submit",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/copy-trading/lead-trader-applications",
+              "variable": []
+            },
+            "description": "POST /api/v1/copy-trading/lead-trader-applications",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "LeadTraderApplication_decide",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/copy-trading/lead-trader-applications/:applicationId/decision",
+              "variable": [
+                {
+                  "key": "applicationId",
+                  "value": "set-applicationId",
+                  "description": "Path parameter applicationId"
+                }
+              ]
+            },
+            "description": "POST /api/v1/copy-trading/lead-trader-applications/{applicationId}/decision",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "LeadTraderApplication_startReview",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/copy-trading/lead-trader-applications/:applicationId/start-review",
+              "variable": [
+                {
+                  "key": "applicationId",
+                  "value": "set-applicationId",
+                  "description": "Path parameter applicationId"
+                }
+              ]
+            },
+            "description": "POST /api/v1/copy-trading/lead-trader-applications/{applicationId}/start-review"
+          }
+        },
+        {
+          "name": "LeadTraderApplication_listQueue",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/copy-trading/lead-trader-applications/admin",
+              "variable": [],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "set-status",
+                  "description": "Query parameter status",
+                  "disabled": false
+                },
+                {
+                  "key": "page",
+                  "value": "set-page",
+                  "description": "Query parameter page",
+                  "disabled": false
+                },
+                {
+                  "key": "limit",
+                  "value": "set-limit",
+                  "description": "Query parameter limit",
+                  "disabled": false
+                }
+              ]
+            },
+            "description": "GET /api/v1/copy-trading/lead-trader-applications/admin"
+          }
+        },
+        {
+          "name": "LeadTraderApplication_listMine",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/copy-trading/lead-trader-applications/mine",
+              "variable": []
+            },
+            "description": "GET /api/v1/copy-trading/lead-trader-applications/mine"
+          }
+        }
+      ]
+    },
+    {
       "name": "LiquidationAlert",
       "item": [
         {
@@ -22065,6 +22559,105 @@
               ]
             },
             "description": "GET /api/v1/copy-trading/traders/{traderId}/benchmark"
+          }
+        }
+      ]
+    },
+    {
+      "name": "PolicyAcceptance",
+      "item": [
+        {
+          "name": "PolicyAcceptance_accept",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/compliance/policies/accept",
+              "variable": []
+            },
+            "description": "POST /api/v1/compliance/policies/accept",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "PolicyAcceptance_current",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/compliance/policies/current",
+              "variable": []
+            },
+            "description": "GET /api/v1/compliance/policies/current"
+          }
+        },
+        {
+          "name": "PolicyAcceptance_withdraw",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Tenant-Slug",
+                "value": "{{tenantSlug}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/compliance/policies/withdraw",
+              "variable": []
+            },
+            "description": "POST /api/v1/compliance/policies/withdraw",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           }
         }
       ]
