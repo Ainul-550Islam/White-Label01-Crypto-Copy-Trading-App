@@ -40,6 +40,7 @@ import { CopySubscriptionRepository } from './copy-subscription.repository';
 import { CopyExecutionRepository } from './copy-execution.repository';
 import { LeaderEventSourceService } from './leader-event-source.service';
 import { LeaderEventIngestionService } from './leader-event-ingestion.service';
+import { LeaderFillSyncService } from './leader-fill-sync.service';
 import { PrismaModule } from '../../infrastructure/prisma/prisma.module';
 import { ExchangesModule } from '../exchanges/exchanges.module';
 import { BillingModule } from '../billing/billing.module';
@@ -107,6 +108,7 @@ import { OperationsModule } from '../operations/operations.module';
     CopyExecutionRepository,
     LeaderEventSourceService,
     LeaderEventIngestionService,
+    LeaderFillSyncService,
     AllocationRebalanceService,
     AllocationValuationRepository,
     PrismaPublicShareRepository,
