@@ -25,6 +25,10 @@ import { RedisThrottlerStorage } from './redis-throttler.storage';
           },
           {
             name: 'auth',
+            // Only routes that opt in with @Throttle({ auth }) use this limit.
+            skipIf: (context) =>
+              !Reflect.hasMetadata('THROTTLER:LIMITauth', context.getHandler()) &&
+              !Reflect.hasMetadata('THROTTLER:LIMITauth', context.getClass()),
             ttl: config.rateLimitAuthTtlSeconds * 1000,
             limit: config.rateLimitEnabled ? config.rateLimitAuthMax : Number.MAX_SAFE_INTEGER,
           },
