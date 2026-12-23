@@ -1,4 +1,5 @@
 // # Registers authentication, sessions, SSO and step-up: the single module that owns the whole identity surface.
+import { EmailVerificationController } from './email-verification.controller';
 import { Global, Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
@@ -76,6 +77,7 @@ import { CryptoService } from '../../infrastructure/crypto/crypto.service';
     SsoAuthController,
     StepUpAuthController,
     AccountRecoveryController,
+    EmailVerificationController,
   ],
   providers: [
     AuthService,

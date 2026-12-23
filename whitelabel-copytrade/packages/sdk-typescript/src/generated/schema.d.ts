@@ -264,6 +264,38 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/auth/email-verification/confirm": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["EmailVerification_confirm"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/auth/email-verification/request": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["EmailVerification_request"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/auth/login": {
         readonly parameters: {
             readonly query?: never;
@@ -14048,6 +14080,10 @@ export interface components {
         readonly CloseCaseDto: Record<string, never>;
         readonly ClosePeriodDto: Record<string, never>;
         readonly CompleteAccountRecoveryDto: Record<string, never>;
+        readonly ConfirmEmailVerificationDto: {
+            /** @description Single-use token from the verification link. */
+            readonly token: string;
+        };
         readonly ConfirmTwoFactorSetupDto: {
             /**
              * @description Code from the authenticator app.
@@ -16751,6 +16787,58 @@ export interface operations {
                 content: {
                     readonly "application/json": components["schemas"]["ApiErrorResponseDto"];
                 };
+            };
+        };
+    };
+    readonly EmailVerification_confirm: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: {
+                /** @description Idempotency key for unsafe operations that must not be applied twice. */
+                readonly "idempotency-key"?: string;
+                /** @description Stable per-installation device identifier used for session binding. */
+                readonly "x-device-id"?: string;
+                /** @description Client-supplied correlation id. Echoed back on every response. */
+                readonly "x-request-id"?: string;
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ConfirmEmailVerificationDto"];
+            };
+        };
+        readonly responses: {
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly EmailVerification_request: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: {
+                /** @description Idempotency key for unsafe operations that must not be applied twice. */
+                readonly "idempotency-key"?: string;
+                /** @description Stable per-installation device identifier used for session binding. */
+                readonly "x-device-id"?: string;
+                /** @description Client-supplied correlation id. Echoed back on every response. */
+                readonly "x-request-id"?: string;
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            readonly 202: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

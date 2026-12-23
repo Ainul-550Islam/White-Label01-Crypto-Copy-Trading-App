@@ -1,3 +1,4 @@
+import { EmailVerificationService } from './email-verification.service';
 import { Body, Controller, Get, HttpCode, HttpStatus, Post, Req } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBody, ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -36,6 +37,7 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly usersService: UsersService,
+    private readonly verification: EmailVerificationService,
   ) {}
 
   @Post('register')
@@ -54,12 +56,15 @@ export class AuthController {
     @CurrentTenant() tenant: TenantContext,
     @RequestMeta() meta: RequestMetadata,
   ): Promise<AuthenticatedSessionDto> {
-    return this.authService.register(tenant, dto, {
+    const session = await this.authService.register(tenant, dto, {
       ipHash: meta.ipHash,
       userAgent: meta.userAgent,
       requestId: meta.requestId,
       locale: meta.locale,
     });
+    // Not awaited: the response must not wait on SMTP. issue() handles its own errors.
+    void this.verification.issue(tenant.tenantId, session.user.id);
+    return session;
   }
 
   @Post('login')

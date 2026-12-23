@@ -510,6 +510,18 @@
         "properties": {},
         "type": "object"
       },
+      "ConfirmEmailVerificationDto": {
+        "properties": {
+          "token": {
+            "description": "Single-use token from the verification link.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
       "ConfirmTwoFactorSetupDto": {
         "properties": {
           "code": {
@@ -7429,6 +7441,106 @@
         "summary": "Change the password of the authenticated account",
         "tags": [
           "Authentication"
+        ]
+      }
+    },
+    "/api/v1/auth/email-verification/confirm": {
+      "post": {
+        "operationId": "EmailVerification_confirm",
+        "parameters": [
+          {
+            "description": "Stable per-installation device identifier used for session binding.",
+            "in": "header",
+            "name": "x-device-id",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Client-supplied correlation id. Echoed back on every response.",
+            "in": "header",
+            "name": "x-request-id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Idempotency key for unsafe operations that must not be applied twice.",
+            "in": "header",
+            "name": "idempotency-key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmEmailVerificationDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "EmailVerification"
+        ]
+      }
+    },
+    "/api/v1/auth/email-verification/request": {
+      "post": {
+        "operationId": "EmailVerification_request",
+        "parameters": [
+          {
+            "description": "Stable per-installation device identifier used for session binding.",
+            "in": "header",
+            "name": "x-device-id",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Client-supplied correlation id. Echoed back on every response.",
+            "in": "header",
+            "name": "x-request-id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Idempotency key for unsafe operations that must not be applied twice.",
+            "in": "header",
+            "name": "idempotency-key",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "EmailVerification"
         ]
       }
     },

@@ -60,6 +60,7 @@ export const PRIVATE_ROUTE_PREFIXES: readonly string[] = [
   '/status',
   '/support',
   '/traders/apply',
+  '/verify-email',
 ];
 
 /** Hosts that name a machine rather than a deployment, and must never be advertised to a crawler. */

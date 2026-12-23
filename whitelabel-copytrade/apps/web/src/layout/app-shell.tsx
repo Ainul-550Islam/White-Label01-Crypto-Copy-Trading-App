@@ -5,6 +5,7 @@ import { ReactNode } from 'react';
 import { Sidebar } from './sidebar';
 import { Topbar } from './topbar';
 import { MobileNavigation } from './mobile-navigation';
+import { VerifyEmailBanner } from '@/features/security/verify-email-banner';
 import { MaintenanceBanner } from '@/components/maintenance-banner';
 import { VenueStatusBanner } from '@/features/trading/venue-status-banner';
 
@@ -20,6 +21,7 @@ export function AppShell({ children }: AppShellProps): JSX.Element {
           they reach an order ticket, not after the order fails to fill. */}
       <VenueStatusBanner />
       <Topbar />
+      <VerifyEmailBanner />
       <div className="flex">
         <aside className="hidden w-64 shrink-0 border-r bg-card md:block">
           <Sidebar />

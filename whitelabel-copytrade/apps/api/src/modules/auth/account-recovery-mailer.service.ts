@@ -41,11 +41,18 @@ export class AccountRecoveryMailer {
   }
 
   async send(recipient: string, link: string): Promise<void> {
+    await this.deliver(recipient, 'Account recovery', `A password recovery was requested for your account.\n\nOpen this link within 30 minutes:\n${link}\n\nIf you did not request this, ignore this message. Your two-factor authentication settings remain unchanged.`);
+  }
+
+  async sendVerification(recipient: string, link: string): Promise<void> {
+    await this.deliver(recipient, 'Verify your email address', `Confirm that this email address is yours.\n\nOpen this link within 24 hours:\n${link}\n\nIf you did not create an account, ignore this message.`);
+  }
+
+  private async deliver(recipient: string, subject: string, text: string): Promise<void> {
     const { client, from } = await this.transport();
     try {
       const result = await client.sendMail({
-        from, to: recipient, subject: 'Account recovery',
-        text: `A password recovery was requested for your account.\n\nOpen this link within 30 minutes:\n${link}\n\nIf you did not request this, ignore this message. Your two-factor authentication settings remain unchanged.`,
+        from, to: recipient, subject, text,
         headers: { 'Auto-Submitted': 'auto-generated' },
       });
       const accepted = Array.isArray(result.accepted) && result.accepted.some((item: unknown) => {
