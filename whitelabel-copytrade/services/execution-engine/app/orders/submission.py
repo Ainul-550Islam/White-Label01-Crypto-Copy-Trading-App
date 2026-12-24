@@ -167,7 +167,18 @@ async def prepare_submission(
     # otherwise bypass daily-loss and exposure limits. This runtime has no
     # authoritative evidence reader for either value; the numeric fields below
     # are merely sentinels, and the snapshot MUST remain incomplete.
-    unknowns.append("independently verified exposure and daily PnL are unavailable")
+    # A local rehearsal against the in-process paper venue may opt in to
+    # believing the API's exposure. Nothing can leave this process there, and the
+    # daily-loss limit is NOT enforced in that case (no PnL evidence exists).
+    rehearsal = (
+        runtime.settings.EXECUTION_SIMULATED_TRUST_API_RISK
+        and runtime.settings.EXECUTION_MODE == "simulated"
+        and runtime.trading_adapter.is_simulated
+        and exposure.complete
+        and not unknowns
+    )
+    if not rehearsal:
+        unknowns.append("independently verified exposure and daily PnL are unavailable")
     snapshot = RiskSnapshot(
         position_quantity=Decimal(exposure.position_quantity),
         symbol_exposure_notional=Decimal(exposure.symbol_exposure_notional),
@@ -181,7 +192,7 @@ async def prepare_submission(
         reference_price=reference_price,
         market_data_age_micros=0 if reference_price is not None else None,
         book_usable=reference_price is not None,
-        is_complete=False,
+        is_complete=rehearsal,
         known_client_order_ids=frozenset(order.client_order_id for order in open_orders),
     )
     if not exposure.complete:

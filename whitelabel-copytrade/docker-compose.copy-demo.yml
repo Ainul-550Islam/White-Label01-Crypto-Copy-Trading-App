@@ -1,0 +1,5 @@
+# Local rehearsal only: lets `npm run worker:dev` on this machine reach the paper execution engine.
+services:
+  execution-engine:
+    ports:
+      - "127.0.0.1:8093:8093"

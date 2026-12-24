@@ -29,7 +29,7 @@ describe('EmailVerificationService', () => {
     const { service, tx, mailer } = build();
     await service.issue('t1', 'u');
     expect(tx.verificationToken.create.mock.calls[0][0].data.tokenHash).toBe(`hash(email-verify:t1:${'x'.repeat(43)})`);
-    expect(mailer.sendVerification).toHaveBeenCalledWith('a@example.com', `http://localhost:3000/verify-email#token=${'x'.repeat(43)}`);
+    expect(mailer.sendVerification).toHaveBeenCalledWith('a@example.com', `http://localhost:3001/verify-email#token=${'x'.repeat(43)}`);
   });
 
   it('creates no token when it cannot deliver one', async () => {

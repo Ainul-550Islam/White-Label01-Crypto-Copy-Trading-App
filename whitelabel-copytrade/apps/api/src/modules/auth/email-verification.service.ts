@@ -90,7 +90,7 @@ export class EmailVerificationService {
   }
 
   private async webBase(tx: Prisma.TransactionClient, tenantId: string): Promise<string> {
-    if (!this.config.isProduction) return (process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
+    if (!this.config.isProduction) return (process.env.APP_URL || 'http://localhost:3001').replace(/\/+$/, '');
     const primary = await tx.tenantDomain.findFirst({
       where: { tenantId, isPrimary: true, status: 'ACTIVE', verifiedAt: { not: null }, certificateExpiry: { gt: new Date() } },
       select: { domain: true },

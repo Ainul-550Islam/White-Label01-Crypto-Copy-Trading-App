@@ -137,6 +137,10 @@ class Settings(BaseSettings):
     #: is not a new position and stays available either way - failing to
     #: cancel a resting order is the larger risk of the two.
     EXECUTION_DRY_RUN: bool = True
+    #: Local copy-trading rehearsal only: accept the API's exposure figures so the
+    #: paper venue can fill orders. Ignored unless EXECUTION_MODE=simulated, and
+    #: refused outright in production.
+    EXECUTION_SIMULATED_TRUST_API_RISK: bool = False
     #: Per-request venue timeout handed to the core engine settings.
     EXECUTION_REQUEST_TIMEOUT_MS: int = 5_000
     #: Lease TTL for the core's own account/order locks (milliseconds).
@@ -372,6 +376,13 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _require_observability_in_production(self) -> Settings:
+        if self.EXECUTION_SIMULATED_TRUST_API_RISK and (
+            self.EXECUTION_MODE != "simulated" or self.NODE_ENV == "production"
+        ):
+            raise ValueError(
+                "EXECUTION_SIMULATED_TRUST_API_RISK is only allowed with "
+                "EXECUTION_MODE=simulated outside production"
+            )
         if self.NODE_ENV == "production" and not self.OBSERVABILITY_ENABLED:
             raise ValueError(
                 "OBSERVABILITY_ENABLED=false in production: a process that can "
